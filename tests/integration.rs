@@ -1,6 +1,25 @@
 use std::process::Command;
 use tempfile::TempDir;
 
+/// Build a `git` fixture command with hook-inherited repo-locating
+/// variables stripped, mirroring `src/git.rs::git_command` (this
+/// integration crate cannot use the binary's private modules).
+fn git() -> Command {
+    let mut cmd = Command::new("git");
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 fn gitkit_binary() -> std::path::PathBuf {
     // Build the binary first, then return its path
     let output = Command::new("cargo")
@@ -594,7 +613,7 @@ fn cli_config_apply_dry_run() {
 
 fn init_git_repo(dir: &std::path::Path) {
     let run = |args: &[&str]| {
-        let status = Command::new("git")
+        let status = git()
             .args(args)
             .current_dir(dir)
             .status()
@@ -609,7 +628,7 @@ fn init_git_repo(dir: &std::path::Path) {
 }
 
 fn git_commit_allow_empty(dir: &std::path::Path, msg: &str) -> (bool, String) {
-    let output = Command::new("git")
+    let output = git()
         .args(["commit", "--allow-empty", "-m", msg])
         .current_dir(dir)
         .output()
@@ -820,7 +839,7 @@ fn lock_fixture_preserves_existing_user_pre_commit_hook() {
 /// duration of the test.
 fn init_git_repo_with_remote(dir: &std::path::Path) -> TempDir {
     let remote_dir = TempDir::new().unwrap();
-    let status = Command::new("git")
+    let status = git()
         .args(["init", "--bare", "-q"])
         .current_dir(remote_dir.path())
         .status()
@@ -831,7 +850,7 @@ fn init_git_repo_with_remote(dir: &std::path::Path) -> TempDir {
     let (ok, _) = git_commit_allow_empty(dir, "initial commit");
     assert!(ok, "initial commit should succeed");
 
-    let status = Command::new("git")
+    let status = git()
         .args([
             "remote",
             "add",
@@ -847,7 +866,7 @@ fn init_git_repo_with_remote(dir: &std::path::Path) -> TempDir {
 }
 
 fn git_push_head(dir: &std::path::Path) -> (bool, String) {
-    let output = Command::new("git")
+    let output = git()
         .args(["push", "origin", "HEAD:refs/heads/main"])
         .current_dir(dir)
         .output()
@@ -1290,7 +1309,7 @@ fn git_commit_with_path(
     msg: &str,
     path: &std::ffi::OsStr,
 ) -> (bool, String) {
-    let output = Command::new("git")
+    let output = git()
         .args(["commit", "-m", msg])
         .env("PATH", path)
         .current_dir(dir)
@@ -1467,7 +1486,7 @@ fn no_invisibles_fixture_blocks_zero_width_space_then_accepts_clean_commit() {
     // Stage a line carrying a zero-width space: the commit must be refused,
     // naming file, line, column and codepoint.
     std::fs::write(dir.path().join("README.md"), "hello\nhidden\u{200B}space\n").unwrap();
-    Command::new("git")
+    git()
         .args(["add", "README.md"])
         .current_dir(dir.path())
         .status()
@@ -1481,7 +1500,7 @@ fn no_invisibles_fixture_blocks_zero_width_space_then_accepts_clean_commit() {
 
     // Remove the character: the commit now succeeds.
     std::fs::write(dir.path().join("README.md"), "hello\nclean space\n").unwrap();
-    Command::new("git")
+    git()
         .args(["add", "README.md"])
         .current_dir(dir.path())
         .status()
@@ -1489,6 +1508,42 @@ fn no_invisibles_fixture_blocks_zero_width_space_then_accepts_clean_commit() {
 
     let (ok, msg) = git_commit_with_path(dir.path(), "cleaned up", &path);
     assert!(ok, "clean commit should pass silently: {msg}");
+}
+
+// Regression: pushing from a git worktree runs `cargo test` from a
+// `pre-push` hook with `GIT_DIR` pointing at the real repository. The gitkit
+// binary inherits it exactly like a hook child would; production git spawns
+// must strip it (see `src/git.rs::git_command`), so the scan still answers
+// for the temp repo. The bogus value travels only on this child's
+// environment — never the test process — keeping parallel tests
+// independent. Gutting the helper makes `git diff --cached` fail on the
+// nonexistent gitdir and this test goes red.
+#[test]
+fn hooks_scan_invisibles_ignores_inherited_bogus_git_dir() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    std::fs::write(dir.path().join("README.md"), "hello\n").unwrap();
+    git()
+        .args(["add", "README.md"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    let bogus = dir.path().join("nonexistent.git");
+    assert!(!bogus.exists());
+    let binary = gitkit_binary();
+    let output = Command::new(&binary)
+        .env("GITKIT_NO_UPDATE_CHECK", "1")
+        .env("HOME", dir.path())
+        .env("GIT_DIR", &bogus)
+        .args(["hooks", "scan-invisibles"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run gitkit hooks scan-invisibles");
+    assert!(
+        output.status.success(),
+        "scan must answer for the temp repo despite bogus inherited GIT_DIR: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 // ── GK-A: composition — `gitkit status` lists every composed builtin ───────
@@ -1533,7 +1588,7 @@ fn status_lists_both_builtins_installed_for_one_git_hook() {
 // ═══════════════════════════════════════════════════════════════════════════
 
 fn git_rebase(dir: &std::path::Path, onto: &str) -> (bool, String) {
-    let output = Command::new("git")
+    let output = git()
         .args(["rebase", onto])
         .current_dir(dir)
         .output()
@@ -1552,7 +1607,7 @@ fn lock_fixture_pre_rebase_blocks_and_unlock_releases() {
     let (ok, _) = git_commit_allow_empty(dir.path(), "initial commit");
     assert!(ok);
 
-    let status = Command::new("git")
+    let status = git()
         .args(["checkout", "-b", "feature"])
         .current_dir(dir.path())
         .status()
@@ -1562,7 +1617,7 @@ fn lock_fixture_pre_rebase_blocks_and_unlock_releases() {
     let (ok, _) = git_commit_allow_empty(dir.path(), "feature commit");
     assert!(ok);
 
-    let status = Command::new("git")
+    let status = git()
         .args(["checkout", "master"])
         .current_dir(dir.path())
         .status()
@@ -1572,7 +1627,7 @@ fn lock_fixture_pre_rebase_blocks_and_unlock_releases() {
     let (ok, _) = git_commit_allow_empty(dir.path(), "master commit");
     assert!(ok);
 
-    let status = Command::new("git")
+    let status = git()
         .args(["checkout", "feature"])
         .current_dir(dir.path())
         .status()
@@ -1646,7 +1701,7 @@ fn lock_fixture_reference_transaction_rejects_head_update() {
     );
 
     // Attempt to update HEAD to the previous commit (simulates a ref update).
-    let output = Command::new("git")
+    let output = git()
         .args(["update-ref", "HEAD", "HEAD~1"])
         .current_dir(dir.path())
         .output()
@@ -1679,7 +1734,7 @@ fn lock_fixture_reference_transaction_permits_refs_remotes() {
     assert!(lock_out.status.success());
 
     // Updating a refs/remotes/* ref should succeed.
-    let output = Command::new("git")
+    let output = git()
         .args(["update-ref", "refs/remotes/origin/main", "HEAD"])
         .current_dir(dir.path())
         .output()

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use std::path::PathBuf;
-use std::process::Command;
 
 /// Walk up from CWD until we find a `.git` directory, like git itself does.
 pub(crate) fn find_repo_root() -> Result<PathBuf> {
@@ -29,7 +28,7 @@ pub(crate) fn confirm(prompt: &str, yes: bool) -> bool {
 
 /// Get a git config value for a specific key and scope (--global or --local).
 pub(crate) fn git_config_get(key: &str, scope: &str) -> Option<String> {
-    let output = Command::new("git")
+    let output = crate::git::git_command()
         .args(["config", scope, "--get", key])
         .output()
         .ok()?;

@@ -1,6 +1,5 @@
 use anyhow::Result;
 use clap::Parser;
-use std::process::Command;
 
 #[derive(Parser)]
 pub struct CloneArgs {
@@ -23,7 +22,7 @@ pub fn run(args: CloneArgs) -> Result<()> {
     println!();
     println!("  ◇ cloning repository...");
 
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::git::git_command();
     cmd.arg("clone");
 
     if let Some(b) = branch {

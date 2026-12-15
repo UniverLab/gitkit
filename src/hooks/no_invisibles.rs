@@ -10,7 +10,6 @@
 //! commit doesn't touch is left alone — see docs/hooks.md for why.
 
 use anyhow::{Context, Result};
-use std::process::Command;
 
 /// One invisible character found on an added line.
 pub(crate) struct Occurrence {
@@ -77,7 +76,7 @@ fn flagged_name(codepoint: u32) -> Option<&'static str> {
 /// exposes the lines that actually changed — not the whole file. Binary
 /// files and files whose diff isn't valid UTF-8 are skipped without error.
 pub(crate) fn scan_staged_diff() -> Result<Vec<Occurrence>> {
-    let output = Command::new("git")
+    let output = crate::git::git_command()
         .args([
             "diff",
             "--cached",
@@ -241,11 +240,10 @@ mod tests {
     use super::*;
     use serial_test::serial;
     use std::path::Path;
-    use std::process::Command;
     use tempfile::TempDir;
 
     fn run_git(args: &[&str]) {
-        let status = Command::new("git")
+        let status = crate::git::git_command()
             .args(args)
             .status()
             .expect("failed to run git");

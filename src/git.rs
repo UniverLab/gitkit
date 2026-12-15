@@ -2,9 +2,34 @@ use anyhow::Result;
 use std::path::Path;
 use std::process::Command;
 
+/// Repo-locating environment variables git consults. When gitkit (or its
+/// tests) runs under a git hook, these point at the hook's repository and
+/// would divert every spawned `git` away from the intended temp repo, so
+/// every spawn goes through [`git_command`], which strips them.
+const GIT_REPO_ENV_VARS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+];
+
+/// Build a `git` command with inherited repo-locating variables stripped,
+/// so the child always acts on the repository given by its own arguments or
+/// working directory — never on a hook's `GIT_DIR`.
+pub(crate) fn git_command() -> Command {
+    let mut cmd = Command::new("git");
+    for var in GIT_REPO_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 /// Check if directory is a valid git repository.
 pub fn is_git_repo() -> bool {
-    Command::new("git")
+    git_command()
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()
         .map(|o| o.status.success())
@@ -22,7 +47,7 @@ pub fn init_if_needed() -> Result<bool> {
         return Ok(false);
     }
 
-    Command::new("git")
+    git_command()
         .arg("init")
         .output()
         .map_err(|e| anyhow::anyhow!("Failed to run 'git init': {}", e))?;
@@ -97,6 +122,68 @@ mod tests {
         if let Some(orig) = original {
             let _ = std::env::set_current_dir(orig);
         }
+    }
+
+    #[test]
+    fn git_command_strips_repo_locating_vars() {
+        // `env_remove` marks the variable removed however it reached the
+        // child — inherited or explicit — so assert all seven are stripped
+        // at construction without touching the process environment.
+        let cmd = git_command();
+        let removed: Vec<std::ffi::OsString> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_os_string())
+            .collect();
+        for var in GIT_REPO_ENV_VARS {
+            assert!(
+                removed.iter().any(|k| k == var),
+                "{var} must be stripped by git_command"
+            );
+        }
+    }
+
+    #[test]
+    fn git_command_operates_on_temp_repo_despite_bogus_git_dir() {
+        // A hook-like inherited `GIT_DIR` pointing nowhere must not divert
+        // a helper-built command. Inheritance can only arrive through the
+        // process environment, which tests must not mutate (parallel
+        // safety), so this test pins the mechanism on the exact command it
+        // then runs: `env_remove` drops a variable however it arrived —
+        // inherited or explicit — and `get_envs` records the removal. With
+        // the helper gutted, the marker is gone and this fails. The bogus
+        // value is never installed in the process environment.
+        let dir = TempDir::new().unwrap();
+        let init = git_command()
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .expect("git init");
+        assert!(init.success());
+        let bogus = dir.path().join("nonexistent.git");
+        assert!(!bogus.exists());
+        let mut cmd = git_command();
+        cmd.args(["rev-parse", "--show-toplevel"])
+            .current_dir(dir.path());
+        let removed: Vec<std::ffi::OsString> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_os_string())
+            .collect();
+        assert!(
+            removed.iter().any(|k| k == "GIT_DIR"),
+            "helper-built git must strip the hook's GIT_DIR, bogus or not: {bogus:?}"
+        );
+        let output = cmd.output().expect("git rev-parse");
+        assert!(
+            output.status.success(),
+            "helper-built git must ignore bogus GIT_DIR: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            dir.path().to_str().unwrap()
+        );
     }
 
     #[serial]

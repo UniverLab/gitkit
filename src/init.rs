@@ -696,7 +696,7 @@ fn get_configured_keys() -> HashSet<String> {
 }
 
 fn get_all_git_configs(scope: &str) -> std::collections::HashMap<String, String> {
-    let Ok(output) = std::process::Command::new("git")
+    let Ok(output) = crate::git::git_command()
         .args(["config", scope, "--list"])
         .output()
     else {
@@ -1027,14 +1027,14 @@ mod tests {
         let original = std::env::current_dir().ok();
         let _ = std::env::set_current_dir(dir.path());
         // Set a config value
-        let _ = std::process::Command::new("git")
+        let _ = crate::git::git_command()
             .args(["config", "local", "gitkit.test.configkey", "testvalue"])
             .output();
         let configs = get_all_git_configs("--local");
         // Should contain the value we just set
         let _ = configs.get("gitkit.test.configkey");
         // Clean up
-        let _ = std::process::Command::new("git")
+        let _ = crate::git::git_command()
             .args(["config", "local", "--unset", "gitkit.test.configkey"])
             .output();
         if let Some(orig) = original {
@@ -1210,17 +1210,17 @@ mod tests {
         fn new() -> Self {
             let home = tempfile::TempDir::new().unwrap();
             let repo = tempfile::TempDir::new().unwrap();
-            std::process::Command::new("git")
+            crate::git::git_command()
                 .args(["init", "-q"])
                 .current_dir(repo.path())
                 .output()
                 .unwrap();
-            std::process::Command::new("git")
+            crate::git::git_command()
                 .args(["config", "user.email", "test@example.com"])
                 .current_dir(repo.path())
                 .output()
                 .unwrap();
-            std::process::Command::new("git")
+            crate::git::git_command()
                 .args(["config", "user.name", "Test"])
                 .current_dir(repo.path())
                 .output()
@@ -1407,7 +1407,7 @@ mod tests {
     #[test]
     fn prompt_git_config_keeps_a_configured_key_that_stays_selected() {
         let _env = WizardEnv::new();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["config", "--local", "rerere.enabled", "true"])
             .output()
             .unwrap();
@@ -1422,7 +1422,7 @@ mod tests {
     #[test]
     fn prompt_git_config_removes_a_configured_key_that_is_deselected() {
         let _env = WizardEnv::new();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["config", "--local", "rerere.enabled", "true"])
             .output()
             .unwrap();
@@ -1580,7 +1580,7 @@ mod tests {
         selections.cargo_available = false;
         let mut prompter = ScriptedPrompter::new();
         apply_selections(&mut prompter, &selections).unwrap();
-        let output = std::process::Command::new("git")
+        let output = crate::git::git_command()
             .args(["config", "--local", "--get", "push.autoSetupRemote"])
             .output()
             .unwrap();

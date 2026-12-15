@@ -436,7 +436,7 @@ mod tests {
     #[serial_test::serial]
     fn validate_rules_rejects_when_no_rules_configured() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -464,7 +464,7 @@ mod tests {
     #[serial_test::serial]
     fn validate_rules_rejects_uncompilable_pattern() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -499,7 +499,7 @@ mod tests {
     #[serial_test::serial]
     fn load_rules_returns_empty_when_file_not_present() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -522,7 +522,7 @@ mod tests {
     #[serial_test::serial]
     fn load_rules_parses_json_from_tracked_file() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
