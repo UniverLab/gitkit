@@ -5,6 +5,7 @@ use std::{fs, path::Path};
 use crate::utils::{common_hooks_dir, confirm, find_repo_root};
 
 pub(crate) mod builtins;
+pub(crate) mod historical;
 pub(crate) mod managed;
 mod message_rules;
 mod no_invisibles;
@@ -120,8 +121,10 @@ fn extract_marker(content: &str) -> Option<&str> {
 
 /// Identifies which built-in (if any) an installed hook file corresponds to.
 /// First tries the machine-readable marker (`# gitkit-builtin: <name>`), which
-/// survives script changes across versions. Falls back to exact-content match
-/// so hooks installed by pre-marker versions of gitkit keep being recognised.
+/// survives script changes across versions. Falls back to exact-content match,
+/// then to the closed list of pre-marker script texts, so hooks installed by
+/// older gitkit versions keep being recognised instead of being mistaken for
+/// hand-written hooks.
 pub(crate) fn detect_builtin(hook_file: &str, content: &str) -> Option<&'static builtins::Builtin> {
     if let Some(name) = extract_marker(content) {
         if let Some(b) = builtins::get(name) {
@@ -130,9 +133,16 @@ pub(crate) fn detect_builtin(hook_file: &str, content: &str) -> Option<&'static 
             }
         }
     }
-    builtins::ALL
+    if let Some(found) = builtins::ALL
         .iter()
         .find(|b| b.hook == hook_file && content.trim() == b.script.trim())
+    {
+        return Some(found);
+    }
+    builtins::HISTORICAL_SCRIPTS
+        .iter()
+        .find(|h| h.hook == hook_file && content.trim() == h.script.trim())
+        .and_then(|h| builtins::get(h.name))
 }
 
 pub(crate) fn hooks_dir() -> Result<std::path::PathBuf> {
@@ -225,9 +235,10 @@ pub(crate) fn list_parts(hooks_dir: &Path, hook_name: &str) -> Vec<String> {
 
 /// Ensures `.git/hooks/<hook_name>` is a gitkit dispatcher, migrating any
 /// pre-existing content into `gitkit.d/<hook_name>/` as a part first:
-/// - if it's a known builtin (by marker or exact content match), it's absorbed
-///   under that builtin's name with the **current** script — so an outdated
-///   builtin is replaced, not frozen as an untouchable hand-written hook.
+/// - if it's a known builtin (by marker, exact content match, or the closed
+///   list of pre-marker script texts), it's absorbed under that builtin's
+///   name with the **current** script — so an outdated builtin is replaced,
+///   not frozen as an untouchable hand-written hook.
 /// - otherwise (a hand-written hook) it's absorbed as [`PRESERVED_PART_NAME`].
 ///
 /// A no-op if the dispatcher is already in place.
@@ -2090,6 +2101,192 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(parts.join("conventional-commits")).unwrap(),
             "STALE"
+        );
+    }
+
+    // ── pre-marker historical builtin migration ─────────────────────────
+
+    /// Returns the closed-list historical script for `name` containing
+    /// `snippet` (disambiguates the two conventional-commits entries).
+    fn historical_script(name: &str, snippet: &str) -> &'static str {
+        builtins::HISTORICAL_SCRIPTS
+            .iter()
+            .find(|h| h.name == name && h.script.contains(snippet))
+            .expect("historical script entry must exist")
+            .script
+    }
+
+    #[test]
+    fn detect_builtin_recognises_historical_scripts_and_rejects_hand_written() {
+        for h in builtins::HISTORICAL_SCRIPTS {
+            assert_eq!(
+                detect_builtin(h.hook, h.script).map(|b| b.name),
+                Some(h.name),
+                "historical '{}' script must be recognised at '{}'",
+                h.name,
+                h.hook
+            );
+            assert!(
+                detect_builtin("pre-commit", h.script).is_none() || h.hook == "pre-commit",
+                "historical '{}' script must not match the wrong hook",
+                h.name
+            );
+        }
+        assert!(detect_builtin("commit-msg", "#!/bin/sh\nexit 0\n").is_none());
+    }
+
+    #[serial]
+    #[test]
+    fn migration_from_v011_conventional_commits_replaces_and_accepts_bang() {
+        with_isolated_registry(|| {
+            let dir = tempfile::TempDir::new().unwrap();
+            let hooks_dir = dir.path().join(".git").join("hooks");
+            std::fs::create_dir_all(&hooks_dir).unwrap();
+            let v011 = historical_script("conventional-commits", "commit_msg=$(cat");
+            std::fs::write(hooks_dir.join("commit-msg"), v011).unwrap();
+            let original = std::env::current_dir().ok();
+            let _ = std::env::set_current_dir(dir.path());
+
+            install_builtin("conventional-commits", true).unwrap();
+
+            let parts = list_parts(&hooks_dir, "commit-msg");
+            assert_eq!(parts, vec!["conventional-commits".to_string()]);
+            let migrated = std::fs::read_to_string(
+                hooks_dir
+                    .join("gitkit.d")
+                    .join("commit-msg")
+                    .join("conventional-commits"),
+            )
+            .unwrap();
+            assert_eq!(
+                migrated,
+                builtins::get("conventional-commits").unwrap().script
+            );
+
+            let (accepted, output) =
+                run_dispatcher(&hooks_dir, "commit-msg", "feat(x)!: drop v1\n");
+            assert!(
+                accepted,
+                "migrated builtin must accept a breaking-change subject: {output}"
+            );
+
+            if let Some(orig) = original {
+                let _ = std::env::set_current_dir(orig);
+            }
+        });
+    }
+
+    #[serial]
+    #[test]
+    fn migration_from_v050_premarker_scripts_replaces_without_preserving() {
+        with_isolated_registry(|| {
+            for (old_builtin, new_builtin, snippet) in [
+                ("conventional-commits", "no-body", "subject=$(sed"),
+                (
+                    "no-body",
+                    "conventional-commits",
+                    "put the why in the pull request",
+                ),
+            ] {
+                let dir = tempfile::TempDir::new().unwrap();
+                let hooks_dir = dir.path().join(".git").join("hooks");
+                std::fs::create_dir_all(&hooks_dir).unwrap();
+                std::fs::write(
+                    hooks_dir.join("commit-msg"),
+                    historical_script(old_builtin, snippet),
+                )
+                .unwrap();
+                let original = std::env::current_dir().ok();
+                let _ = std::env::set_current_dir(dir.path());
+
+                install_builtin(new_builtin, true).unwrap();
+
+                let parts = list_parts(&hooks_dir, "commit-msg");
+                assert!(
+                    !parts.contains(&PRESERVED_PART_NAME.to_string()),
+                    "pre-marker builtin must not be preserved as 00-preexisting: {parts:?}"
+                );
+                for name in [old_builtin, new_builtin] {
+                    let content = std::fs::read_to_string(
+                        hooks_dir.join("gitkit.d").join("commit-msg").join(name),
+                    )
+                    .unwrap();
+                    assert_eq!(content, builtins::get(name).unwrap().script);
+                }
+
+                if let Some(orig) = original {
+                    let _ = std::env::set_current_dir(orig);
+                }
+            }
+        });
+    }
+
+    #[serial]
+    #[test]
+    fn hand_written_exit_zero_hook_is_preserved_runs_first_and_restored() {
+        with_isolated_registry(|| {
+            let dir = tempfile::TempDir::new().unwrap();
+            let hooks_dir = dir.path().join(".git").join("hooks");
+            std::fs::create_dir_all(&hooks_dir).unwrap();
+            std::fs::write(hooks_dir.join("commit-msg"), "#!/bin/sh\nexit 0\n").unwrap();
+            let original = std::env::current_dir().ok();
+            let _ = std::env::set_current_dir(dir.path());
+
+            install_builtin("conventional-commits", true).unwrap();
+
+            let parts = list_parts(&hooks_dir, "commit-msg");
+            assert_eq!(
+                parts,
+                vec![
+                    PRESERVED_PART_NAME.to_string(),
+                    "conventional-commits".to_string()
+                ]
+            );
+            let preserved = std::fs::read_to_string(
+                hooks_dir
+                    .join("gitkit.d")
+                    .join("commit-msg")
+                    .join(PRESERVED_PART_NAME),
+            )
+            .unwrap();
+            assert_eq!(preserved, "#!/bin/sh\nexit 0\n");
+
+            let (accepted, output) =
+                run_dispatcher(&hooks_dir, "commit-msg", "feat(x): add thing\n");
+            assert!(
+                accepted,
+                "dispatcher must run through the preserved hook: {output}"
+            );
+
+            remove_hook("conventional-commits", true).unwrap();
+
+            assert!(!hooks_dir.join("gitkit.d").join("commit-msg").exists());
+            let restored = std::fs::read_to_string(hooks_dir.join("commit-msg")).unwrap();
+            assert_eq!(restored, "#!/bin/sh\nexit 0\n");
+
+            if let Some(orig) = original {
+                let _ = std::env::set_current_dir(orig);
+            }
+        });
+    }
+
+    #[test]
+    fn every_builtin_generated_script_carries_its_marker() {
+        for b in builtins::ALL {
+            let script = if b.name == "message-rules" {
+                message_rules::generate_script()
+            } else {
+                b.script.to_owned()
+            };
+            assert!(
+                script.contains(&format!("# gitkit-builtin: {}", b.name)),
+                "builtin '{}' generated script is missing its marker",
+                b.name
+            );
+        }
+        assert!(
+            dispatcher_script("commit-msg").contains("# Installed by gitkit"),
+            "dispatcher must carry the gitkit credit line"
         );
     }
 }

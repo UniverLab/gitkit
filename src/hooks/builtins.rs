@@ -55,6 +55,8 @@ pub(crate) fn get(name: &str) -> Option<&'static Builtin> {
     ALL.iter().find(|b| b.name == name)
 }
 
+pub(crate) use super::historical::HISTORICAL_SCRIPTS;
+
 /// The four message prefixes git writes itself, never a human: `git revert`,
 /// a `git merge` conflict message, `git commit --fixup` and `git commit
 /// --squash`. A convention meant for hand-authored subjects must not reject

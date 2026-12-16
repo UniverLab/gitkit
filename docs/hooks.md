@@ -258,6 +258,12 @@ into `gitkit.d/<hook>/00-preexisting`, and the dispatcher is staged where
 the lock chains to — so the lock keeps running your hook, and `gitkit
 unlock` later restores a working hook.
 
+Installing over a hook that an older gitkit installed updates it in place:
+a hook gitkit recognizes as its own (by marker or by its known script
+text, including scripts from before markers existed) is replaced with the
+current built-in, never kept as `00-preexisting`. Only a hook gitkit does
+not recognize is preserved as `00-preexisting` and keeps running first.
+
 ## Hook health
 
 A hook file that exists is not the same as a hook that runs. Git silently
