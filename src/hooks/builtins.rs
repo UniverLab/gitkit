@@ -344,6 +344,9 @@ mod tests {
         file.flush().unwrap();
 
         let output = Command::new("sh")
+            // Another test may remove the process's current directory, and `sh`
+            // then complains on stderr.
+            .current_dir(file.path().parent().expect("the file has a folder"))
             .arg("-c")
             .arg(NO_TRAILERS)
             .arg("no-trailers")
@@ -364,6 +367,9 @@ mod tests {
         file.flush().unwrap();
 
         let output = Command::new("sh")
+            // Another test may remove the process's current directory, and `sh`
+            // then complains on stderr.
+            .current_dir(file.path().parent().expect("the file has a folder"))
             .arg("-c")
             .arg(script)
             .arg("script")
@@ -782,7 +788,7 @@ mod tests {
             accepted,
             "an email without a trailer key must be accepted: {output}"
         );
-        assert!(output.is_empty());
+        assert_eq!(output, "");
     }
 
     #[test]
@@ -793,14 +799,14 @@ mod tests {
             accepted,
             "a bare word without a trailer key must be accepted: {output}"
         );
-        assert!(output.is_empty());
+        assert_eq!(output, "");
     }
 
     #[test]
     fn accepts_revert_mentioning_trailer_key() {
         let (accepted, output) = run_no_trailers("Revert \"chore: add Co-authored-by handling\"\n");
         assert!(accepted, "auto-generated messages stay exempt: {output}");
-        assert!(output.is_empty());
+        assert_eq!(output, "");
     }
 
     #[test]
@@ -809,7 +815,7 @@ mod tests {
             "Revert \"fix: something\"\n\nCo-Authored-By: Jane Doe <jane@example.com>\n",
         );
         assert!(accepted, "auto-generated messages stay exempt: {output}");
-        assert!(output.is_empty());
+        assert_eq!(output, "");
     }
 
     #[test]
@@ -821,7 +827,7 @@ mod tests {
         ] {
             let (accepted, output) = run_no_trailers(subject);
             assert!(accepted, "expected acceptance of '{subject}': {output}");
-            assert!(output.is_empty());
+            assert_eq!(output, "");
         }
     }
 
@@ -830,7 +836,7 @@ mod tests {
         let (accepted, output) =
             run_no_trailers("fix: adjust retry backoff\n\nNo trailers here at all.\n");
         assert!(accepted);
-        assert!(output.is_empty());
+        assert_eq!(output, "");
     }
 
     #[test]
