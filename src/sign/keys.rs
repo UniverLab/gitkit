@@ -81,6 +81,9 @@ pub fn generate_key(runner: &dyn Runner, email: &str, private_path: &Path) -> Re
             private_path.display()
         );
     }
+    if let Some(dir) = private_path.parent() {
+        create_private_dir(dir)?;
+    }
     let file = private_path.to_string_lossy().to_string();
     let out: CmdOutput = runner
         .run(
@@ -92,6 +95,25 @@ pub fn generate_key(runner: &dyn Runner, email: &str, private_path: &Path) -> Re
         anyhow::bail!("ssh-keygen failed: {}", out.stderr.trim());
     }
     Ok(())
+}
+
+/// Create the key's folder when it is missing: `ssh-keygen` does not, so a
+/// machine that never used SSH would fail. Only its owner may enter it, as
+/// OpenSSH expects; an existing folder keeps its permissions.
+fn create_private_dir(dir: &Path) -> Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(dir)
+        .with_context(|| format!("failed to create {}", dir.display()))
 }
 
 /// Default `allowedSignersFile` location: `~/.config/git/allowed_signers`.

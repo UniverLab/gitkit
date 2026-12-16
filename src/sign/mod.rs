@@ -445,9 +445,7 @@ mod tests {
         ));
         let pos = args.iter().position(|a| *a == "-f").unwrap_or(usize::MAX);
         let file = args.get(pos + 1).copied().unwrap_or("");
-        if let Some(parent) = Path::new(file).parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        // Like the real one, it does not create the folder of the key.
         std::fs::write(file, "private")?;
         std::fs::write(
             format!("{file}.pub"),
