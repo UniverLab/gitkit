@@ -96,6 +96,14 @@ removed — see [Installation](installation.md#uninstall) for how to remove it.
 Scope: `--global` (all repos) or `--local` (current repo). Default is
 `--local` inside a repo, `--global` otherwise.
 
+## Signing
+
+| Command | Description |
+|---|---|
+| `gitkit sign setup` | Set up SSH commit signing and verify it — see [Signing](signing.md) |
+| `gitkit sign setup --dry-run` | Print planned signing actions without changing anything |
+| `gitkit sign setup --no-upload` | Set up signing without uploading the key to GitHub |
+
 ## Builds
 
 | Command | Description |

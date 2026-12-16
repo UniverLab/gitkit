@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use crate::hooks::HookHealth;
 use crate::utils::{find_repo_root, git_config_get};
 
+mod signing;
+
 #[derive(Args, Default)]
 pub struct StatusArgs {
     /// Set the executable bit on every dormant hook. Content is untouched —
@@ -209,6 +211,8 @@ fn run_report(args: &StatusArgs) -> Result<bool> {
     }
 
     print_config("global")?;
+    println!();
+    signing::print_signing();
 
     Ok(dormant_found)
 }

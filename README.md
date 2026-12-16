@@ -343,6 +343,13 @@ Save and reuse configurations across projects.
 | `gitkit build apply <name>` | Apply a saved build |
 | `gitkit build delete <name>` | Delete a saved build |
 
+### Signing
+
+| Command | Description |
+|---|---|
+| `gitkit sign setup` | Set up SSH commit signing and verify it |
+| `gitkit sign setup --dry-run` | Print planned signing actions without changing anything |
+
 **Example:**
 
 ```bash
