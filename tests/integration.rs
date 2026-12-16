@@ -1747,6 +1747,286 @@ fn lock_fixture_reference_transaction_permits_refs_remotes() {
 }
 
 #[test]
+fn refs_fixture_blocks_reset_commit_no_verify_and_tag() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    let binary = gitkit_binary();
+
+    let (ok, _) = git_commit_allow_empty(dir.path(), "initial commit");
+    assert!(ok);
+    let (ok, _) = git_commit_allow_empty(dir.path(), "second commit");
+    assert!(ok);
+
+    let lock_out = Command::new(&binary)
+        .env("GITKIT_NO_UPDATE_CHECK", "1")
+        .env("HOME", dir.path())
+        .args(["lock", "--refs", "--reason", "Agent session active"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run gitkit lock --refs");
+    assert!(lock_out.status.success());
+
+    // `git reset --hard` opens its prepared transaction with ORIG_HEAD before
+    // the blocked HEAD/branch lines, so blocking it proves every stdin line
+    // is inspected rather than just the first.
+    let output = git()
+        .args(["reset", "--hard", "HEAD~1"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run git reset");
+    let msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "reset --hard should fail while refs-locked"
+    );
+    assert!(msg.contains("gitkit unlock"), "message was: {msg}");
+    assert!(!msg.contains("--no-verify"), "message was: {msg}");
+
+    // `--no-verify` bypasses the pre-commit hook but not reference-transaction.
+    let output = git()
+        .args([
+            "commit",
+            "--allow-empty",
+            "--no-verify",
+            "-m",
+            "sneaky commit",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run git commit --no-verify");
+    let msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "commit --no-verify should fail while refs-locked"
+    );
+    assert!(msg.contains("gitkit unlock"), "message was: {msg}");
+    assert!(!msg.contains("--no-verify"), "message was: {msg}");
+
+    // Tags live under refs/tags/* and must be blocked too.
+    let output = git()
+        .args(["tag", "v1.0"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run git tag");
+    let msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "tag should fail while refs-locked"
+    );
+    assert!(msg.contains("gitkit unlock"), "message was: {msg}");
+    assert!(!msg.contains("--no-verify"), "message was: {msg}");
+}
+
+#[test]
+fn refs_fixture_allows_fetch_of_branch_updates_without_tags() {
+    let dir = TempDir::new().unwrap();
+    let remote_dir = TempDir::new().unwrap();
+    let status = git()
+        .args(["init", "--bare", "-q"])
+        .current_dir(remote_dir.path())
+        .status()
+        .expect("Failed to init bare remote");
+    assert!(status.success());
+    init_git_repo(dir.path());
+    let binary = gitkit_binary();
+
+    let (ok, _) = git_commit_allow_empty(dir.path(), "initial commit");
+    assert!(ok);
+    let status = git()
+        .args([
+            "remote",
+            "add",
+            "origin",
+            remote_dir.path().to_str().unwrap(),
+        ])
+        .current_dir(dir.path())
+        .status()
+        .expect("Failed to add remote");
+    assert!(status.success());
+
+    // Advance the remote twice so a later fetch has a real branch update.
+    for msg in ["first push", "second push"] {
+        let (ok, _) = git_commit_allow_empty(dir.path(), msg);
+        assert!(ok);
+        let output = git()
+            .args(["push", "origin", "HEAD:refs/heads/main"])
+            .current_dir(dir.path())
+            .output()
+            .expect("Failed to run git push");
+        assert!(
+            output.status.success(),
+            "push should succeed while unlocked: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    // Fall behind the remote (unlocked, so allowed) and point the tracking
+    // ref at the old commit so the fetch below carries a real update.
+    let output = git()
+        .args(["reset", "--hard", "HEAD~1"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run git reset");
+    assert!(output.status.success());
+    let output = git()
+        .args(["update-ref", "refs/remotes/origin/main", "HEAD"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run git update-ref");
+    assert!(output.status.success());
+
+    let lock_out = Command::new(&binary)
+        .env("GITKIT_NO_UPDATE_CHECK", "1")
+        .env("HOME", dir.path())
+        .args(["lock", "--refs", "--reason", "Agent session active"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run gitkit lock --refs");
+    assert!(lock_out.status.success());
+
+    let head_before = git()
+        .args(["rev-parse", "HEAD"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run git rev-parse");
+    assert!(head_before.status.success());
+
+    // No new tags exist on the remote: fetching branch updates must succeed.
+    let output = git()
+        .args(["fetch", "origin"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run git fetch");
+    assert!(
+        output.status.success(),
+        "fetch should succeed while refs-locked: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // The tracking ref caught up to the remote, and the local branch did not move.
+    let remote_main = git()
+        .args(["rev-parse", "refs/heads/main"])
+        .current_dir(remote_dir.path())
+        .output()
+        .expect("Failed to rev-parse remote main");
+    assert!(remote_main.status.success());
+    let tracking = git()
+        .args(["rev-parse", "refs/remotes/origin/main"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to rev-parse tracking ref");
+    assert!(tracking.status.success());
+    assert_eq!(tracking.stdout, remote_main.stdout);
+    let head_after = git()
+        .args(["rev-parse", "HEAD"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run git rev-parse");
+    assert_eq!(head_after.stdout, head_before.stdout);
+}
+
+#[test]
+fn refs_fixture_chains_to_existing_reference_transaction_hook() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    let binary = gitkit_binary();
+
+    let (ok, _) = git_commit_allow_empty(dir.path(), "initial commit");
+    assert!(ok);
+
+    let hooks_dir = dir.path().join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks_dir).unwrap();
+    let user_hook = "#!/bin/sh\ngit_dir=$(git rev-parse --git-dir 2>/dev/null)\necho \"orig phase=$1\" >> \"$git_dir/orig-hook.log\"\ncat >> \"$git_dir/orig-hook-stdin.log\"\nexit 0\n";
+    std::fs::write(hooks_dir.join("reference-transaction"), user_hook).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(hooks_dir.join("reference-transaction"))
+            .unwrap()
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(hooks_dir.join("reference-transaction"), perms).unwrap();
+    }
+
+    let lock_out = Command::new(&binary)
+        .env("GITKIT_NO_UPDATE_CHECK", "1")
+        .env("HOME", dir.path())
+        .args(["lock", "--refs"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run gitkit lock --refs");
+    assert!(lock_out.status.success());
+    assert!(
+        hooks_dir.join("reference-transaction.gitkit-orig").exists(),
+        "existing reference-transaction hook should be backed up"
+    );
+    assert_eq!(
+        std::fs::read_to_string(hooks_dir.join("reference-transaction.gitkit-orig")).unwrap(),
+        user_hook
+    );
+
+    // An allowed transaction reaches the backed-up hook with its stdin lines,
+    // on both the prepared and the committed phases.
+    let output = git()
+        .args(["update-ref", "refs/remotes/origin/main", "HEAD"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run git update-ref");
+    assert!(
+        output.status.success(),
+        "refs/remotes update should be permitted: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = std::fs::read_to_string(dir.path().join(".git").join("orig-hook.log")).unwrap();
+    assert!(log.contains("orig phase=prepared"), "log was: {log}");
+    assert!(log.contains("orig phase=committed"), "log was: {log}");
+    let stdin_log =
+        std::fs::read_to_string(dir.path().join(".git").join("orig-hook-stdin.log")).unwrap();
+    assert!(
+        stdin_log.contains("refs/remotes/origin/main"),
+        "stdin log was: {stdin_log}"
+    );
+
+    // A blocked transaction still reports the aborted phase to the hook chain.
+    let output = git()
+        .args(["update-ref", "refs/heads/sneaky", "HEAD"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run git update-ref");
+    assert!(
+        !output.status.success(),
+        "refs/heads update should fail while refs-locked"
+    );
+    let log = std::fs::read_to_string(dir.path().join(".git").join("orig-hook.log")).unwrap();
+    assert!(log.contains("orig phase=aborted"), "log was: {log}");
+
+    let unlock_out = Command::new(&binary)
+        .env("GITKIT_NO_UPDATE_CHECK", "1")
+        .env("HOME", dir.path())
+        .args(["unlock"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run gitkit unlock");
+    assert!(unlock_out.status.success());
+
+    let restored = std::fs::read_to_string(hooks_dir.join("reference-transaction")).unwrap();
+    assert_eq!(restored, user_hook);
+    assert!(!hooks_dir.join("reference-transaction.gitkit-orig").exists());
+}
+
+#[test]
 fn lock_fixture_refs_not_in_default_lock() {
     let dir = TempDir::new().unwrap();
     init_git_repo(dir.path());

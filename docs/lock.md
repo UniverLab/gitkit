@@ -83,15 +83,29 @@ Like commit and push, rebase blocking can be bypassed with
 ### Reference protection (`--refs`)
 
 `gitkit lock --refs` installs a `reference-transaction` hook that rejects
-updates to `HEAD` and `refs/heads/*` while allowing `refs/remotes/*` so
-`git fetch` keeps working. This is the **only** lock axis that cannot be
+updates to `HEAD`, `refs/heads/*`, and `refs/tags/*` while allowing
+`refs/remotes/*`, `refs/notes/*`, and `refs/stash` so `git fetch` keeps
+working. This is the **only** lock axis that cannot be
 bypassed with `--no-verify`, because git does not apply `--no-verify` to
 the `reference-transaction` hook.
+
+Enforcement happens on the `prepared` phase of the transaction: the hook
+reads every `prepared` stdin line and rejects the whole transaction when
+any line names a protected ref. A `git reset --hard`, for example, opens
+its transaction with an `ORIG_HEAD` line before the blocked `HEAD` line,
+so checking only the first line would miss it. The `committed`/`aborted`
+phases only report the outcome and are never blocked.
+
+If you already had a `reference-transaction` hook, it is backed up to
+`reference-transaction.gitkit-orig` and chained to — it still runs when a
+transaction is allowed, receiving the same stdin lines on every phase
+(`prepared`, `committed`, and `aborted`). `gitkit unlock` restores it.
 
 **Trade-off**: this is the strongest lock gitkit offers, but it is also
 the most intrusive. A `reference-transaction` hook that rejects too
 broadly can make a repository feel broken in ways that are hard to
-attribute. gitkit rejects narrowly (only `HEAD` and `refs/heads/*`),
+attribute. gitkit rejects narrowly (only `HEAD`, `refs/heads/*`, and
+`refs/tags/*`),
 but you should still be aware that enabling `--refs` changes the
 behaviour of ordinary git commands like `git commit` (which updates
 `HEAD`) and `git switch -c` (which creates a new `refs/heads/*` ref).

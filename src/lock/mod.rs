@@ -11,220 +11,12 @@ const LOCK_FILE_NAME: &str = "gitkit.lock";
 const BACKUP_SUFFIX: &str = "gitkit-orig";
 const DEFAULT_REASON: &str = "Agent session active";
 
-/// The pre-commit hook gitkit installs. Pure POSIX `sh` — no dependency on the
-/// `gitkit` binary or any JSON tooling, so it stays fast and has nothing new
-/// to fail on the hot path. Reads `gitkit.lock` next to it, fails open on any
-/// missing/malformed/expired lock, and chains to a backed-up user hook if any.
-const LOCK_HOOK_SCRIPT: &str = r#"#!/bin/sh
-depth=${GITKIT_HOOK_DEPTH:-0}
-if [ "$depth" -ge 4 ]; then echo "gitkit: hook recursion detected" >&2; exit 1; fi
-export GITKIT_HOOK_DEPTH=$((depth + 1))
-# Installed by `gitkit lock`. Blocks commits while a lock is active.
-# See `gitkit lock status` / `gitkit unlock`. Bypass with `git commit --no-verify`.
+mod scripts;
 
-git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
-lock_file="$git_dir/gitkit.lock"
-orig_hook="$(dirname "$0")/pre-commit.gitkit-orig"
-
-if [ -f "$lock_file" ]; then
-  ops=$(sed -n 's/.*"operations":\[\([^]]*\)\].*/\1/p' "$lock_file" 2>/dev/null)
-  if printf '%s' "$ops" | grep -qF '"commit"'; then
-    expires=$(sed -n 's/.*"expires_at":"\([^"]*\)".*/\1/p' "$lock_file" 2>/dev/null)
-    blocked=1
-    if [ -n "$expires" ]; then
-      now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      if [ "$now" \> "$expires" ]; then
-        blocked=0
-      fi
-    fi
-    if [ "$blocked" -eq 1 ]; then
-      reason=$(sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' "$lock_file" 2>/dev/null)
-      echo "gitkit: commit blocked - ${reason:-Agent session active}" >&2
-      echo "gitkit: run 'gitkit unlock' to remove the lock, or 'git commit --no-verify' to bypass it" >&2
-      exit 1
-    fi
-  fi
-fi
-
-if [ -x "$orig_hook" ]; then
-  exec "$orig_hook" "$@"
-fi
-
-exit 0
-"#;
-
-/// The pre-rebase hook gitkit installs. Same shape as the commit hook:
-/// checks for `"rebase"` in `operations`, reads the lock file directly,
-/// fails open on any missing/malformed/expired lock, and chains to a
-/// backed-up user hook if any.
-const REBASE_HOOK_SCRIPT: &str = r#"#!/bin/sh
-depth=${GITKIT_HOOK_DEPTH:-0}
-if [ "$depth" -ge 4 ]; then echo "gitkit: hook recursion detected" >&2; exit 1; fi
-export GITKIT_HOOK_DEPTH=$((depth + 1))
-# Installed by `gitkit lock`. Blocks rebases while a lock is active.
-# See `gitkit lock status` / `gitkit unlock`. Bypass with `git rebase --no-verify`.
-
-git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
-lock_file="$git_dir/gitkit.lock"
-orig_hook="$(dirname "$0")/pre-rebase.gitkit-orig"
-
-if [ -f "$lock_file" ]; then
-  ops=$(sed -n 's/.*"operations":\[\([^]]*\)\].*/\1/p' "$lock_file" 2>/dev/null)
-  if printf '%s' "$ops" | grep -qF '"rebase"'; then
-    expires=$(sed -n 's/.*"expires_at":"\([^"]*\)".*/\1/p' "$lock_file" 2>/dev/null)
-    blocked=1
-    if [ -n "$expires" ]; then
-      now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      if [ "$now" \> "$expires" ]; then
-        blocked=0
-      fi
-    fi
-    if [ "$blocked" -eq 1 ]; then
-      reason=$(sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' "$lock_file" 2>/dev/null)
-      echo "gitkit: rebase blocked - ${reason:-Agent session active}" >&2
-      echo "gitkit: run 'gitkit unlock' to remove the lock, or 'git rebase --no-verify' to bypass it" >&2
-      exit 1
-    fi
-  fi
-fi
-
-if [ -x "$orig_hook" ]; then
-  exec "$orig_hook" "$@"
-fi
-
-exit 0
-"#;
-
-/// The reference-transaction hook gitkit installs with `--refs`. Pure POSIX
-/// `sh`, no dependency on the `gitkit` binary — git calls this on its hot
-/// ref-update path, several times per operation, so spawning a process here
-/// would make ordinary git commands slow. Reads `gitkit.lock` directly.
-///
-/// Rejects updates to `HEAD` and `refs/heads/*` while allowing `refs/remotes/*`
-/// so `git fetch` keeps working. This is the only lock that `--no-verify`
-/// cannot bypass.
-///
-/// Git feeds ref updates on stdin as `<old> <new> <ref>` lines. We read them
-/// all, check each one, and reject the whole transaction if any ref is
-/// protected.
-const REFERENCE_TRANSACTION_HOOK_SCRIPT: &str = r#"#!/bin/sh
-depth=${GITKIT_HOOK_DEPTH:-0}
-if [ "$depth" -ge 4 ]; then echo "gitkit: hook recursion detected" >&2; exit 1; fi
-export GITKIT_HOOK_DEPTH=$((depth + 1))
-# Installed by `gitkit lock --refs`. Blocks ref updates to HEAD and
-# refs/heads/* while a lock is active. Allows refs/remotes/* so git fetch
-# keeps working. This is the only lock that --no-verify cannot bypass.
-# See `gitkit lock status` / `gitkit unlock`.
-
-git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
-lock_file="$git_dir/gitkit.lock"
-
-if [ ! -f "$lock_file" ]; then
-  exit 0
-fi
-
-ops=$(sed -n 's/.*"operations":\[\([^]]*\)\].*/\1/p' "$lock_file" 2>/dev/null)
-if ! printf '%s' "$ops" | grep -qF '"refs"'; then
-  exit 0
-fi
-
-expires=$(sed -n 's/.*"expires_at":"\([^"]*\)".*/\1/p' "$lock_file" 2>/dev/null)
-if [ -n "$expires" ]; then
-  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  if [ "$now" \> "$expires" ]; then
-    exit 0
-  fi
-fi
-
-reason=$(sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' "$lock_file" 2>/dev/null)
-
-while read -r old new ref; do
-  case "$ref" in
-    HEAD|refs/heads/*)
-      echo "gitkit: ref update blocked - ${reason:-Agent session active}" >&2
-      echo "gitkit: run 'gitkit unlock' to remove the lock" >&2
-      exit 1
-      ;;
-  esac
-done
-
-exit 0
-"#;
-
-/// The pre-push hook gitkit installs. Same shape as `LOCK_HOOK_SCRIPT`, but
-/// checks for `"push"` in `operations` instead of `"commit"`. Git feeds ref
-/// update lines on stdin; this hook never inspects them (decides purely from
-/// the lock file) but still drains stdin itself on every exit path it owns,
-/// so git never sees a broken pipe. When chaining to a backed-up user hook
-/// via `exec`, stdin is left untouched so that hook can read the ref updates
-/// itself.
-const PUSH_HOOK_SCRIPT: &str = r#"#!/bin/sh
-depth=${GITKIT_HOOK_DEPTH:-0}
-if [ "$depth" -ge 4 ]; then echo "gitkit: hook recursion detected" >&2; exit 1; fi
-export GITKIT_HOOK_DEPTH=$((depth + 1))
-# Installed by `gitkit lock --push`. Blocks pushes while a push lock is active.
-# See `gitkit lock status` / `gitkit unlock`. Bypass with `git push --no-verify`.
-
-git_dir=$(git rev-parse --git-dir 2>/dev/null) || { cat >/dev/null; exit 0; }
-lock_file="$git_dir/gitkit.lock"
-orig_hook="$(dirname "$0")/pre-push.gitkit-orig"
-
-blocked=0
-if [ -f "$lock_file" ]; then
-  ops=$(sed -n 's/.*"operations":\[\([^]]*\)\].*/\1/p' "$lock_file" 2>/dev/null)
-  if printf '%s' "$ops" | grep -qF '"push"'; then
-    expires=$(sed -n 's/.*"expires_at":"\([^"]*\)".*/\1/p' "$lock_file" 2>/dev/null)
-    blocked=1
-    if [ -n "$expires" ]; then
-      now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      if [ "$now" \> "$expires" ]; then
-        blocked=0
-      fi
-    fi
-  fi
-fi
-
-if [ "$blocked" -eq 1 ]; then
-  cat >/dev/null
-  reason=$(sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' "$lock_file" 2>/dev/null)
-  echo "gitkit: push blocked - ${reason:-Agent session active}" >&2
-  echo "gitkit: run 'gitkit unlock' to remove the lock, or 'git push --no-verify' to bypass it" >&2
-  exit 1
-fi
-
-if [ -x "$orig_hook" ]; then
-  exec "$orig_hook" "$@"
-fi
-
-cat >/dev/null
-exit 0
-"#;
-
-/// Describes one of the hooks gitkit installs, so the install/backup/restore
-/// logic below is written once and shared between the commit and push locks.
-struct HookSpec {
-    name: &'static str,
-    script: &'static str,
-}
-
-const COMMIT_HOOK: HookSpec = HookSpec {
-    name: "pre-commit",
-    script: LOCK_HOOK_SCRIPT,
-};
-
-const PUSH_HOOK: HookSpec = HookSpec {
-    name: "pre-push",
-    script: PUSH_HOOK_SCRIPT,
-};
-
-const REBASE_HOOK: HookSpec = HookSpec {
-    name: "pre-rebase",
-    script: REBASE_HOOK_SCRIPT,
-};
-
-const REFERENCE_TRANSACTION_HOOK: HookSpec = HookSpec {
-    name: "reference-transaction",
-    script: REFERENCE_TRANSACTION_HOOK_SCRIPT,
+use scripts::{HookSpec, COMMIT_HOOK, PUSH_HOOK, REBASE_HOOK, REFERENCE_TRANSACTION_HOOK};
+#[cfg(test)]
+use scripts::{
+    LOCK_HOOK_SCRIPT, PUSH_HOOK_SCRIPT, REBASE_HOOK_SCRIPT, REFERENCE_TRANSACTION_HOOK_SCRIPT,
 };
 
 #[derive(Args)]
@@ -243,8 +35,8 @@ pub struct LockArgs {
     /// Block both commits and pushes
     #[arg(long)]
     all: bool,
-    /// Block reference updates to HEAD and refs/heads/* (opt-in, never
-    /// included in --all or the default). This is the only lock that
+    /// Block reference updates to HEAD, refs/heads/*, and refs/tags/* (opt-in,
+    /// never included in --all or the default). This is the only lock that
     /// --no-verify cannot bypass.
     #[arg(long)]
     refs: bool,
@@ -1897,12 +1689,19 @@ mod tests {
 
     #[test]
     fn reference_transaction_hook_script_rejects_head_and_refs_heads() {
-        assert!(REFERENCE_TRANSACTION_HOOK_SCRIPT.contains("HEAD|refs/heads/*"));
+        assert!(REFERENCE_TRANSACTION_HOOK_SCRIPT.contains("HEAD|refs/heads/*|refs/tags/*"));
+        assert!(REFERENCE_TRANSACTION_HOOK_SCRIPT.contains(r#"[ "$1" != "prepared" ]"#));
+        assert!(REFERENCE_TRANSACTION_HOOK_SCRIPT.contains("reference-transaction.gitkit-orig"));
+        assert!(REFERENCE_TRANSACTION_HOOK_SCRIPT.contains(r#"printf '%s' "$stdin_buf""#));
     }
 
     #[test]
     fn reference_transaction_hook_script_mentions_gitkit_unlock() {
         assert!(REFERENCE_TRANSACTION_HOOK_SCRIPT.contains("gitkit unlock"));
+        assert!(
+            !REFERENCE_TRANSACTION_HOOK_SCRIPT.contains("--no-verify"),
+            "reference-transaction cannot be bypassed, must not mention --no-verify"
+        );
     }
 
     // ── status_report with rebase and refs axes ──────────────────────────────
