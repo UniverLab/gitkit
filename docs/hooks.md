@@ -229,6 +229,13 @@ gitkit hooks remove 00-preexisting   # drop a broken gitkit-owned copy (below)
 The `gitkit` wizard also shows installed hooks, pre-selects them and
 allows removal interactively.
 
+Installing while a lock is active is safe: if `.git/hooks/<hook>` is
+gitkit's own lock hook, gitkit leaves it in place instead of adopting it
+as `00-preexisting`. Your real hook (from `<hook>.gitkit-orig`) is moved
+into `gitkit.d/<hook>/00-preexisting`, and the dispatcher is staged where
+the lock chains to — so the lock keeps running your hook, and `gitkit
+unlock` later restores a working hook.
+
 ## Hook health
 
 A hook file that exists is not the same as a hook that runs. Git silently
@@ -257,9 +264,6 @@ Hooks:
   (a hand-edited built-in, or a custom command installed with
   `gitkit hooks add <hook> "<command>"`). Not an error — gitkit never
   touches it.
-
-A hook with no file at all simply doesn't appear in the list.
-
 - **broken** — a `00-preexisting` part that is itself a gitkit-owned file
   (for example an adopted lock hook from before gitkit learned to tell its
   own hooks apart from yours). Running it would re-enter the hook chain, so
@@ -268,6 +272,8 @@ A hook with no file at all simply doesn't appear in the list.
   `gitkit status` and `gitkit hooks list` flag it and point at
   `gitkit hooks remove 00-preexisting`, which removes gitkit-owned copies
   only — a genuine hand-written `00-preexisting` hook is refused and kept.
+
+A hook with no file at all simply doesn't appear in the list.
 
 ```bash
 gitkit status --repair   # sets the executable bit on every dormant hook
