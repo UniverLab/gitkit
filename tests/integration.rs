@@ -1070,6 +1070,194 @@ fn push_fixture_adding_push_lock_preserves_commit_lock_reason() {
     assert!(msg.contains("original session"), "message was: {msg}");
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// conventional-commits-push integration tests (real git repo, real git push)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Like `init_git_repo_with_remote`, but every commit is conventional, so the
+/// pre-push hook starts from a clean baseline.
+fn init_conventional_repo_with_remote(dir: &std::path::Path) -> TempDir {
+    let remote_dir = TempDir::new().unwrap();
+    let status = git()
+        .args(["init", "--bare", "-q"])
+        .current_dir(remote_dir.path())
+        .status()
+        .expect("Failed to init bare remote");
+    assert!(status.success());
+
+    init_git_repo(dir);
+    let (ok, _) = git_commit_allow_empty(dir, "feat: initial commit");
+    assert!(ok, "initial commit should succeed");
+
+    let status = git()
+        .args([
+            "remote",
+            "add",
+            "origin",
+            remote_dir.path().to_str().unwrap(),
+        ])
+        .current_dir(dir)
+        .status()
+        .expect("Failed to add remote");
+    assert!(status.success());
+
+    remote_dir
+}
+
+/// Installs the `conventional-commits-push` builtin and asserts it lands as a
+/// `pre-push` dispatcher part.
+fn install_conventional_commits_push(dir: &std::path::Path) {
+    let binary = gitkit_binary();
+    let output = Command::new(&binary)
+        // Never let a test hit the network via the update check.
+        .env("GITKIT_NO_UPDATE_CHECK", "1")
+        .env("HOME", dir)
+        .args(["hooks", "add", "--yes", "conventional-commits-push"])
+        .current_dir(dir)
+        .output()
+        .expect("Failed to run gitkit hooks add");
+    assert!(
+        output.status.success(),
+        "hooks add should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let part = dir
+        .join(".git")
+        .join("hooks")
+        .join("gitkit.d")
+        .join("pre-push")
+        .join("conventional-commits-push");
+    assert!(part.exists(), "dispatcher part should be installed");
+}
+
+fn git_commit_no_verify(dir: &std::path::Path, msg: &str) -> (bool, String) {
+    let output = git()
+        .args(["commit", "--allow-empty", "--no-verify", "-m", msg])
+        .current_dir(dir)
+        .output()
+        .expect("Failed to run git commit --no-verify");
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    (output.status.success(), format!("{stdout}{stderr}"))
+}
+
+fn git_push_ref(dir: &std::path::Path, refspec: &str) -> (bool, String) {
+    git_push_args(dir, &[refspec])
+}
+
+fn git_push_args(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
+    let output = git()
+        .args(["push", "origin"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("Failed to run git push");
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    (output.status.success(), format!("{stdout}{stderr}"))
+}
+
+fn git_rev_parse_short(dir: &std::path::Path, rev: &str) -> String {
+    let output = git()
+        .args(["rev-parse", "--short", rev])
+        .current_dir(dir)
+        .output()
+        .expect("Failed to run git rev-parse");
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn push_hook_valid_range_succeeds() {
+    let dir = TempDir::new().unwrap();
+    let _remote = init_conventional_repo_with_remote(dir.path());
+    install_conventional_commits_push(dir.path());
+
+    let (ok, _) = git_commit_allow_empty(dir.path(), "feat(api)!: drop v1");
+    assert!(ok);
+    let (ok, _) = git_commit_allow_empty(dir.path(), "Revert \"feat(x): add thing\"");
+    assert!(ok);
+
+    let (ok, msg) = git_push_head(dir.path());
+    assert!(
+        ok,
+        "push of an all-conventional range should succeed: {msg}"
+    );
+}
+
+#[test]
+fn push_hook_invalid_commit_in_range_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let _remote = init_conventional_repo_with_remote(dir.path());
+    install_conventional_commits_push(dir.path());
+
+    // Baseline push so the bad commit lands in an incremental range.
+    let (ok, msg) = git_push_head(dir.path());
+    assert!(ok, "baseline push should succeed: {msg}");
+
+    let (ok, _) = git_commit_no_verify(dir.path(), "wip");
+    assert!(ok, "setup commit should succeed");
+    let wip_short = git_rev_parse_short(dir.path(), "HEAD");
+    let (ok, _) = git_commit_allow_empty(dir.path(), "feat: ok");
+    assert!(ok);
+
+    let (ok, msg) = git_push_head(dir.path());
+    assert!(!ok, "push containing 'wip' should be refused");
+    assert!(
+        msg.contains(&format!("{wip_short} wip")),
+        "refusal should name the offending commit: {msg}"
+    );
+}
+
+#[test]
+fn push_hook_new_branch_checks_commits_not_on_any_remote() {
+    let dir = TempDir::new().unwrap();
+    let _remote = init_conventional_repo_with_remote(dir.path());
+    install_conventional_commits_push(dir.path());
+
+    let status = git()
+        .args(["checkout", "-qb", "feature"])
+        .current_dir(dir.path())
+        .status()
+        .expect("Failed to create feature branch");
+    assert!(status.success());
+
+    let (ok, _) = git_commit_allow_empty(dir.path(), "feat: new thing");
+    assert!(ok);
+    let (ok, _) = git_commit_no_verify(dir.path(), "wip");
+    assert!(ok, "setup commit should succeed");
+
+    // The remote has no `feature` branch, so `remote_sha` is zero and the
+    // hook checks every commit not on any remote - including the 'wip'.
+    let (ok, msg) = git_push_ref(dir.path(), "HEAD:refs/heads/feature");
+    assert!(!ok, "new branch containing 'wip' should be refused");
+    assert!(msg.contains("wip"), "refusal should name the commit: {msg}");
+}
+
+#[test]
+fn push_hook_delete_branch_succeeds() {
+    let dir = TempDir::new().unwrap();
+    let _remote = init_conventional_repo_with_remote(dir.path());
+    install_conventional_commits_push(dir.path());
+
+    let (ok, msg) = git_push_head(dir.path());
+    assert!(ok, "baseline push should succeed: {msg}");
+
+    let status = git()
+        .args(["checkout", "-qb", "feature"])
+        .current_dir(dir.path())
+        .status()
+        .expect("Failed to create feature branch");
+    assert!(status.success());
+    let (ok, _) = git_commit_allow_empty(dir.path(), "feat: new thing");
+    assert!(ok);
+    let (ok, msg) = git_push_ref(dir.path(), "HEAD:refs/heads/feature");
+    assert!(ok, "feature push should succeed: {msg}");
+
+    let (ok, msg) = git_push_args(dir.path(), &["--delete", "feature"]);
+    assert!(ok, "deleting a remote branch should succeed: {msg}");
+}
+
 #[test]
 fn push_fixture_preserves_existing_user_pre_push_hook() {
     let dir = TempDir::new().unwrap();

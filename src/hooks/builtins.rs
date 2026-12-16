@@ -13,6 +13,12 @@ pub(crate) const ALL: &[Builtin] = &[
         script: CONVENTIONAL_COMMITS,
     },
     Builtin {
+        name: "conventional-commits-push",
+        hook: "pre-push",
+        description: "Validates Conventional Commits subjects across the pushed commit range",
+        script: CONVENTIONAL_COMMITS_PUSH,
+    },
+    Builtin {
         name: "no-trailers",
         hook: "commit-msg",
         description: "Rejects commit messages carrying AI attribution trailers",
@@ -116,6 +122,71 @@ if ! echo "$subject" | grep -qE "$pattern"; then
 fi
 "#
 );
+
+const CONVENTIONAL_COMMITS_PUSH: &str = r#"#!/bin/sh
+# gitkit-builtin: conventional-commits-push
+# Validates Conventional Commits subjects across the full pushed range.
+# Git runs pre-push hooks with one "<local_ref> <local_sha> <remote_ref>
+# <remote_sha>" line per pushed ref on stdin. Unlike commit-msg, this sees
+# every commit about to leave the repository, so commits created with
+# --no-verify (or by tools that never ran the local hooks) are still
+# checked before they are pushed.
+zero=0000000000000000000000000000000000000000
+pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\(.+\))?!?: .{1,}'
+all=""
+failed=0
+report=""
+# Read every stdin line first so git never writes into a closed pipe
+# (SIGPIPE) while it is still listing the pushed refs.
+while read -r local_ref local_sha remote_ref remote_sha || [ -n "$local_ref" ]; do
+  if [ -z "$local_ref" ]; then
+    continue
+  fi
+  # Deleting a remote branch pushes nothing; there is nothing to validate.
+  if [ "$local_sha" = "$zero" ]; then
+    continue
+  fi
+  if [ "$remote_sha" = "$zero" ]; then
+    range=$(git rev-list "$local_sha" --not --remotes)
+  else
+    range=$(git rev-list "$remote_sha..$local_sha")
+  fi
+  for sha in $range; do
+    all="$all $sha"
+  done
+done
+# The same commit can appear under several pushed refs; check it once.
+unique=""
+for sha in $all; do
+  case " $unique " in
+    *" $sha "*) ;;
+    *) unique="$unique $sha" ;;
+  esac
+done
+for sha in $unique; do
+  subject=$(git log -n 1 --format=%s "$sha")
+  # Revert, merge, fixup! and squash! commits are auto-generated, not
+  # hand-authored: exempt this commit and keep checking the rest of the
+  # range instead of exiting early.
+  case "$subject" in
+    'Revert "'*|'Merge '*|'fixup! '*|'squash! '*) continue ;;
+  esac
+  if ! printf '%s' "$subject" | grep -qE "$pattern"; then
+    short=$(git rev-parse --short "$sha")
+    report="$report$short $subject
+"
+    failed=1
+  fi
+done
+if [ "$failed" -eq 1 ]; then
+  echo "ERROR: Push contains commits that do not follow Conventional Commits format:"
+  printf '%s' "$report"
+  echo "Expected: <type>(<scope>): <description>"
+  echo "Types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert"
+  echo "Breaking change: <type>(<scope>)!: <description>"
+  exit 1
+fi
+"#;
 
 const NO_TRAILERS: &str = concat!(
     r#"#!/bin/sh
@@ -797,6 +868,166 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>\n";
         let (accepted, output) = run_no_trailers(message);
         assert!(!accepted);
         assert!(output.contains("Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"));
+    }
+
+    const PUSH_ZERO_SHA: &str = "0000000000000000000000000000000000000000";
+
+    /// Creates a git repo with one `--allow-empty` commit per subject,
+    /// oldest first. Returns the directory and the commit SHAs oldest-first.
+    fn init_push_repo(subjects: &[&str]) -> (tempfile::TempDir, Vec<String>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .expect("failed to run git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Test User"]);
+        for subject in subjects {
+            run(&["commit", "--allow-empty", "-m", subject]);
+        }
+        let output = Command::new("git")
+            .args(["rev-list", "--reverse", "HEAD"])
+            .current_dir(dir.path())
+            .output()
+            .expect("failed to list commits");
+        assert!(output.status.success());
+        let shas: Vec<String> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(shas.len(), subjects.len());
+        (dir, shas)
+    }
+
+    /// Runs the pre-push builtin exactly as git would: `sh <script>` with
+    /// the ref lines on stdin. Returns (accepted, combined stdout+stderr).
+    fn run_pre_push_script(dir: &tempfile::TempDir, stdin_lines: &str) -> (bool, String) {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(CONVENTIONAL_COMMITS_PUSH)
+            .arg("pre-push")
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("failed to run pre-push script");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(stdin_lines.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().expect("failed to wait");
+        let mut combined = String::from_utf8_lossy(&output.stdout).to_string();
+        combined.push_str(&String::from_utf8_lossy(&output.stderr));
+        (output.status.success(), combined)
+    }
+
+    fn push_stdin(local_sha: &str, remote_sha: &str) -> String {
+        format!("refs/heads/main {local_sha} refs/heads/main {remote_sha}\n")
+    }
+
+    #[test]
+    fn push_builtin_is_registered_as_pre_push() {
+        let builtin = get("conventional-commits-push").unwrap();
+        assert_eq!(builtin.hook, "pre-push");
+        assert!(!builtin.description.is_empty());
+        assert!(builtin.script.starts_with("#!/bin/sh"));
+        assert!(builtin
+            .script
+            .contains("# gitkit-builtin: conventional-commits-push"));
+    }
+
+    #[test]
+    fn push_accepts_valid_range_including_bang_and_revert() {
+        let (dir, shas) = init_push_repo(&[
+            "feat: ok",
+            "feat(api)!: drop v1",
+            "Revert \"feat(x): add thing\"",
+        ]);
+        let head = shas.last().unwrap();
+        let (accepted, output) = run_pre_push_script(&dir, &push_stdin(head, PUSH_ZERO_SHA));
+        assert!(accepted, "all-conventional range must pass: {output}");
+    }
+
+    #[test]
+    fn push_refuses_range_with_invalid_commit_and_names_it() {
+        let (dir, shas) = init_push_repo(&["feat: ok", "wip"]);
+        let head = shas.last().unwrap();
+        let (accepted, output) = run_pre_push_script(&dir, &push_stdin(head, PUSH_ZERO_SHA));
+        assert!(!accepted, "range containing 'wip' must be refused");
+        let short = Command::new("git")
+            .args(["rev-parse", "--short", &shas[1]])
+            .current_dir(dir.path())
+            .output()
+            .expect("failed to shorten sha");
+        let short = String::from_utf8(short.stdout).unwrap();
+        let short = short.trim();
+        assert!(
+            output.contains(&format!("{short} wip")),
+            "refusal must name the offending commit: {output}"
+        );
+        assert!(output.contains("Expected:"), "output was: {output}");
+    }
+
+    #[test]
+    fn push_exempt_subjects_continue_scanning_rest_of_range() {
+        // The exempt commit must `continue` to the rest of the range, not
+        // `exit 0` past it: the 'wip' below still has to fail the push.
+        let (dir, shas) = init_push_repo(&["fixup! feat: ok", "wip"]);
+        let head = shas.last().unwrap();
+        let (accepted, output) = run_pre_push_script(&dir, &push_stdin(head, PUSH_ZERO_SHA));
+        assert!(
+            !accepted,
+            "an exempt subject must not excuse later commits: {output}"
+        );
+        assert!(output.contains("wip"), "output was: {output}");
+    }
+
+    #[test]
+    fn push_explicit_range_skips_commits_outside_it() {
+        let (dir, shas) = init_push_repo(&["feat: base", "wip", "feat: ok"]);
+        let head = shas.last().unwrap();
+        // Range starts after the 'wip' commit, so only 'feat: ok' is checked.
+        let (accepted, output) = run_pre_push_script(&dir, &push_stdin(head, &shas[1]));
+        assert!(
+            accepted,
+            "commits outside the range must be ignored: {output}"
+        );
+    }
+
+    #[test]
+    fn push_delete_branch_succeeds_without_checking() {
+        let (dir, shas) = init_push_repo(&["wip"]);
+        let (accepted, output) = run_pre_push_script(&dir, &push_stdin(PUSH_ZERO_SHA, &shas[0]));
+        assert!(accepted, "branch deletion must succeed: {output}");
+    }
+
+    #[test]
+    fn push_hook_shares_prefixes_and_pattern_with_commit_msg_hook() {
+        for prefix in AUTO_GENERATED_MESSAGE_PREFIXES {
+            assert!(
+                CONVENTIONAL_COMMITS_PUSH.contains(prefix),
+                "push hook must exempt every shared prefix — missing '{prefix}'"
+            );
+        }
+        let pattern_line = CONVENTIONAL_COMMITS
+            .lines()
+            .find(|line| line.starts_with("pattern="))
+            .expect("commit-msg hook must define a pattern line");
+        assert!(
+            CONVENTIONAL_COMMITS_PUSH.contains(pattern_line),
+            "push hook must validate with the exact commit-msg regex"
+        );
     }
 
     #[test]

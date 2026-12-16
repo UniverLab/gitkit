@@ -1,6 +1,6 @@
 ---
 title: Hooks
-description: Built-in hooks (conventional commits, no-body messages, AI trailer rejection, secret detection, branch naming, invisible Unicode detection, user-defined message rules) and custom shell commands.
+description: Built-in hooks (conventional commits, push-range validation, no-body messages, AI trailer rejection, secret detection, branch naming, invisible Unicode detection, user-defined message rules) and custom shell commands.
 order: 4
 ---
 
@@ -13,6 +13,7 @@ Built-ins are embedded in the binary — no network required.
 | Name | Hook | Description |
 |---|---|---|
 | `conventional-commits` | `commit-msg` | Validates Conventional Commits format |
+| `conventional-commits-push` | `pre-push` | Validates Conventional Commits subjects across the pushed commit range |
 | `no-body` | `commit-msg` | Rejects a commit message that has a body |
 | `no-trailers` | `commit-msg` | Rejects commit messages carrying AI attribution trailers |
 | `message-rules` | `commit-msg` | Validates commit messages against user-defined regex rules in `.gitmessage-rules.json` |
@@ -34,6 +35,28 @@ line further down the message doesn't count) matches
 `revert`, and `<scope>` is optional. A breaking change can be marked with a
 `!` before the colon, with or without a scope: `feat!: drop the v1 endpoint`
 or `feat(api)!: drop the v1 endpoint`.
+
+### `conventional-commits-push`
+
+Validates the **subjects** of every commit in the pushed range, so commits
+created with `git commit --no-verify` — or by tools that never ran the local
+hooks — are still checked before they leave the repository. Git hands the
+`pre-push` hook one `<local_ref> <local_sha> <remote_ref> <remote_sha>` line
+per pushed ref on stdin: deleting a remote branch pushes nothing and always
+succeeds; pushing a brand-new branch (zero `remote_sha`) checks every commit
+not on any remote; otherwise only the `remote_sha..local_sha` range is
+checked. Each remaining subject must match
+`<type>(<scope>): <description>` with the same types as
+`conventional-commits`, including the `!` breaking-change form. Revert
+(`Revert "..."`), merge (`Merge ...`), `fixup!` and `squash!` subjects are
+auto-generated and exempt — but only skipped, so the rest of the range is
+still checked. A failing push lists each offending commit as `<short_sha>
+<subject>` with the expected format. Bodies and trailers are out of scope
+here — `no-body` and `no-trailers` stay `commit-msg` hooks.
+
+```bash
+gitkit hooks add conventional-commits-push
+```
 
 ### `no-body`
 

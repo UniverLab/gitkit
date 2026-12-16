@@ -37,6 +37,10 @@ Running `gitkit` with no command starts the interactive wizard.
 | `gitkit hooks remove <hook>` | Remove an installed hook |
 | `gitkit hooks show <hook>` | Print hook content |
 
+Built-ins include `conventional-commits` (`commit-msg`) and
+`conventional-commits-push` (`pre-push`), which validates Conventional
+Commits subjects across the pushed range — see [Hooks](hooks.md).
+
 ## Lock
 
 | Command | Description |
