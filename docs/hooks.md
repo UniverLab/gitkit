@@ -223,6 +223,7 @@ gitkit hooks add pre-push "cargo test"
 gitkit hooks list            # list installed hooks
 gitkit hooks show <hook>     # print hook content
 gitkit hooks remove <hook>   # remove an installed hook
+gitkit hooks remove 00-preexisting   # drop a broken gitkit-owned copy (below)
 ```
 
 The `gitkit` wizard also shows installed hooks, pre-selects them and
@@ -258,6 +259,15 @@ Hooks:
   touches it.
 
 A hook with no file at all simply doesn't appear in the list.
+
+- **broken** — a `00-preexisting` part that is itself a gitkit-owned file
+  (for example an adopted lock hook from before gitkit learned to tell its
+  own hooks apart from yours). Running it would re-enter the hook chain, so
+  the dispatcher and lock hooks carry a depth guard that stops the cycle
+  with `gitkit: hook recursion detected` instead of fork-bombing. Both
+  `gitkit status` and `gitkit hooks list` flag it and point at
+  `gitkit hooks remove 00-preexisting`, which removes gitkit-owned copies
+  only — a genuine hand-written `00-preexisting` hook is refused and kept.
 
 ```bash
 gitkit status --repair   # sets the executable bit on every dormant hook

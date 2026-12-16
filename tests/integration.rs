@@ -2096,3 +2096,244 @@ fn lock_worktree_backup_hook_chains_from_common_hooks_dir() {
     assert_eq!(restored, user_hook);
     assert!(!common_hooks.join("pre-commit.gitkit-orig").exists());
 }
+// ═══════════════════════════════════════════════════════════════════════════
+// Lock/init hook-adoption regression tests: `gitkit init` (the hooks step)
+// must never adopt gitkit's own lock hook as `00-preexisting`.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Runs `git commit` bounded by `timeout 20` so a hook-chain cycle fails
+/// the test in seconds instead of fork-bombing the machine. Mirrors
+/// `git()`'s repo-locating variable stripping.
+fn bounded_commit(dir: &std::path::Path, msg: &str) -> (bool, String) {
+    let mut cmd = Command::new("timeout");
+    cmd.args(["20", "git", "commit", "--allow-empty", "-m", msg]);
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+    ] {
+        cmd.env_remove(var);
+    }
+    let output = cmd
+        .current_dir(dir)
+        .output()
+        .expect("Failed to run timeout git commit");
+    let merged = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), merged)
+}
+
+fn make_executable(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+}
+
+fn gitkit_output(args: &[&str], dir: &std::path::Path) -> (bool, String) {
+    let out = gitkit(args, dir);
+    let merged = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), merged)
+}
+
+#[test]
+fn lock_then_init_then_unlock_commit_succeeds() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    let hooks = dir.path().join(".git").join("hooks");
+
+    let (ok, msg) = gitkit_output(&["lock", "--reason", "test lock"], dir.path());
+    assert!(ok, "lock failed: {msg}");
+
+    let (ok, msg) = gitkit_output(&["hooks", "add", "--yes", "no-secrets"], dir.path());
+    assert!(ok, "hooks add while locked failed: {msg}");
+
+    // The active lock hook must still be in place — never adopted as a part.
+    let hook = std::fs::read_to_string(hooks.join("pre-commit")).unwrap();
+    assert!(
+        hook.contains("gitkit lock"),
+        "lock hook must stay installed while locked: {hook}"
+    );
+    assert!(
+        !hooks
+            .join("gitkit.d")
+            .join("pre-commit")
+            .join("00-preexisting")
+            .exists(),
+        "lock hook must never be adopted as 00-preexisting"
+    );
+    // The dispatcher is staged where the lock hook chains to.
+    let staged = std::fs::read_to_string(hooks.join("pre-commit.gitkit-orig")).unwrap();
+    assert!(
+        staged.contains("gitkit.d/pre-commit"),
+        "dispatcher must be staged at pre-commit.gitkit-orig: {staged}"
+    );
+
+    let (ok, msg) = gitkit_output(&["unlock"], dir.path());
+    assert!(ok, "unlock failed: {msg}");
+
+    let (ok, msg) = bounded_commit(dir.path(), "commit after unlock");
+    assert!(ok, "commit should succeed after unlock: {msg}");
+}
+
+#[test]
+fn init_then_lock_then_unlock_commit_succeeds() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    let hooks = dir.path().join(".git").join("hooks");
+
+    let (ok, msg) = gitkit_output(&["hooks", "add", "--yes", "no-secrets"], dir.path());
+    assert!(ok, "hooks add failed: {msg}");
+
+    let (ok, msg) = gitkit_output(&["lock", "--reason", "test lock"], dir.path());
+    assert!(ok, "lock failed: {msg}");
+
+    let (ok, msg) = gitkit_output(&["unlock"], dir.path());
+    assert!(ok, "unlock failed: {msg}");
+
+    // Unlock restores the dispatcher, so the builtin keeps running.
+    let hook = std::fs::read_to_string(hooks.join("pre-commit")).unwrap();
+    assert!(
+        hook.contains("gitkit.d/pre-commit"),
+        "dispatcher must be restored after unlock: {hook}"
+    );
+
+    let (ok, msg) = bounded_commit(dir.path(), "commit after unlock");
+    assert!(ok, "commit should succeed after unlock: {msg}");
+}
+
+#[test]
+fn lock_then_init_commit_refused_while_locked() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+
+    let (ok, msg) = gitkit_output(&["lock", "--reason", "test lock"], dir.path());
+    assert!(ok, "lock failed: {msg}");
+
+    let (ok, msg) = gitkit_output(&["hooks", "add", "--yes", "no-secrets"], dir.path());
+    assert!(ok, "hooks add while locked failed: {msg}");
+
+    let (ok, msg) = bounded_commit(dir.path(), "blocked commit");
+    assert!(!ok, "commit must be refused while locked");
+    assert!(msg.contains("blocked"), "message was: {msg}");
+    assert!(
+        !msg.contains("recursion detected"),
+        "must be a clean lock refusal, not a cycle: {msg}"
+    );
+}
+
+#[test]
+fn init_twice_succeeds() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+
+    let (ok, msg) = gitkit_output(&["hooks", "add", "--yes", "no-secrets"], dir.path());
+    assert!(ok, "first hooks add failed: {msg}");
+    let (ok, msg) = gitkit_output(&["hooks", "add", "--yes", "no-secrets"], dir.path());
+    assert!(ok, "second hooks add failed: {msg}");
+
+    let (ok, msg) = bounded_commit(dir.path(), "commit after double init");
+    assert!(ok, "commit should succeed after double init: {msg}");
+}
+
+#[test]
+fn broken_preexisting_lock_copy_guarded_flagged_and_removed() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    let hooks = dir.path().join(".git").join("hooks");
+
+    let (ok, msg) = gitkit_output(&["hooks", "add", "--yes", "no-secrets"], dir.path());
+    assert!(ok, "hooks add failed: {msg}");
+
+    // Capture a real lock hook, then unlock so the repo is otherwise clean.
+    let (ok, msg) = gitkit_output(&["lock"], dir.path());
+    assert!(ok, "lock failed: {msg}");
+    let lock_hook = std::fs::read_to_string(hooks.join("pre-commit")).unwrap();
+    assert!(lock_hook.contains("gitkit lock"));
+    let (ok, msg) = gitkit_output(&["unlock"], dir.path());
+    assert!(ok, "unlock failed: {msg}");
+
+    // Seed the broken state left by the old adopter: a lock-hook copy as
+    // 00-preexisting. A lock copy execs `<its own dir>/pre-commit.gitkit-orig`,
+    // so close the loop the way the historical bug did — with that target
+    // re-entering the canonical dispatcher (the "orig is now the dispatcher"
+    // state), which runs 00-preexisting again. Without the depth guard this
+    // grows a process per pass until forking fails.
+    let parts = hooks.join("gitkit.d").join("pre-commit");
+    let broken = parts.join("00-preexisting");
+    std::fs::write(&broken, &lock_hook).unwrap();
+    make_executable(&broken);
+    let forwarder = format!(
+        "#!/bin/sh\nexec \"{}\" \"$@\"\n",
+        hooks.join("pre-commit").display()
+    );
+    std::fs::write(parts.join("pre-commit.gitkit-orig"), &forwarder).unwrap();
+    make_executable(&parts.join("pre-commit.gitkit-orig"));
+
+    // The commit dies fast at the depth guard instead of fork-bombing.
+    let (ok, msg) = bounded_commit(dir.path(), "cycled commit");
+    assert!(!ok, "cycled commit must fail");
+    assert!(
+        msg.contains("gitkit: hook recursion detected"),
+        "message was: {msg}"
+    );
+
+    // Both status and hooks list flag the broken part with the fix command.
+    let (ok, msg) = gitkit_output(&["status"], dir.path());
+    assert!(ok, "status failed: {msg}");
+    assert!(msg.contains("broken"), "status was: {msg}");
+    assert!(
+        msg.contains("gitkit hooks remove 00-preexisting"),
+        "status was: {msg}"
+    );
+    let (ok, msg) = gitkit_output(&["hooks", "list"], dir.path());
+    assert!(ok, "hooks list failed: {msg}");
+    assert!(msg.contains("00-preexisting"), "list was: {msg}");
+    assert!(msg.contains("broken"), "list was: {msg}");
+    assert!(
+        msg.contains("gitkit hooks remove 00-preexisting"),
+        "list was: {msg}"
+    );
+
+    // The broken copy is removed; the builtin part survives.
+    let (ok, msg) = gitkit_output(&["hooks", "remove", "00-preexisting"], dir.path());
+    assert!(ok, "remove failed: {msg}");
+    assert!(!broken.exists(), "broken 00-preexisting must be gone");
+    assert!(
+        parts.join("no-secrets").exists(),
+        "builtin part must survive the removal"
+    );
+
+    // A genuine hand-written 00-preexisting is refused and kept.
+    let genuine = "#!/bin/sh\nexit 0\n";
+    std::fs::write(&broken, genuine).unwrap();
+    make_executable(&broken);
+    let (ok, msg) = gitkit_output(&["hooks", "remove", "00-preexisting"], dir.path());
+    assert!(!ok, "removing a genuine 00-preexisting must fail");
+    assert!(
+        msg.contains("Refusing") || msg.contains("genuine"),
+        "message was: {msg}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&broken).unwrap(),
+        genuine,
+        "genuine 00-preexisting must be kept"
+    );
+
+    let (ok, msg) = bounded_commit(dir.path(), "commit after cleanup");
+    assert!(ok, "commit should succeed after cleanup: {msg}");
+}

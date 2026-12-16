@@ -16,6 +16,9 @@ const DEFAULT_REASON: &str = "Agent session active";
 /// to fail on the hot path. Reads `gitkit.lock` next to it, fails open on any
 /// missing/malformed/expired lock, and chains to a backed-up user hook if any.
 const LOCK_HOOK_SCRIPT: &str = r#"#!/bin/sh
+depth=${GITKIT_HOOK_DEPTH:-0}
+if [ "$depth" -ge 4 ]; then echo "gitkit: hook recursion detected" >&2; exit 1; fi
+export GITKIT_HOOK_DEPTH=$((depth + 1))
 # Installed by `gitkit lock`. Blocks commits while a lock is active.
 # See `gitkit lock status` / `gitkit unlock`. Bypass with `git commit --no-verify`.
 
@@ -55,6 +58,9 @@ exit 0
 /// fails open on any missing/malformed/expired lock, and chains to a
 /// backed-up user hook if any.
 const REBASE_HOOK_SCRIPT: &str = r#"#!/bin/sh
+depth=${GITKIT_HOOK_DEPTH:-0}
+if [ "$depth" -ge 4 ]; then echo "gitkit: hook recursion detected" >&2; exit 1; fi
+export GITKIT_HOOK_DEPTH=$((depth + 1))
 # Installed by `gitkit lock`. Blocks rebases while a lock is active.
 # See `gitkit lock status` / `gitkit unlock`. Bypass with `git rebase --no-verify`.
 
@@ -102,6 +108,9 @@ exit 0
 /// all, check each one, and reject the whole transaction if any ref is
 /// protected.
 const REFERENCE_TRANSACTION_HOOK_SCRIPT: &str = r#"#!/bin/sh
+depth=${GITKIT_HOOK_DEPTH:-0}
+if [ "$depth" -ge 4 ]; then echo "gitkit: hook recursion detected" >&2; exit 1; fi
+export GITKIT_HOOK_DEPTH=$((depth + 1))
 # Installed by `gitkit lock --refs`. Blocks ref updates to HEAD and
 # refs/heads/* while a lock is active. Allows refs/remotes/* so git fetch
 # keeps working. This is the only lock that --no-verify cannot bypass.
@@ -150,6 +159,9 @@ exit 0
 /// via `exec`, stdin is left untouched so that hook can read the ref updates
 /// itself.
 const PUSH_HOOK_SCRIPT: &str = r#"#!/bin/sh
+depth=${GITKIT_HOOK_DEPTH:-0}
+if [ "$depth" -ge 4 ]; then echo "gitkit: hook recursion detected" >&2; exit 1; fi
+export GITKIT_HOOK_DEPTH=$((depth + 1))
 # Installed by `gitkit lock --push`. Blocks pushes while a push lock is active.
 # See `gitkit lock status` / `gitkit unlock`. Bypass with `git push --no-verify`.
 

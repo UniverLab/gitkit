@@ -146,6 +146,11 @@ fn run_global(prune: bool) -> Result<()> {
                 HookHealth::Modified => {
                     problems.push(format!("  ~ {name} ({hook_file}) — modified since install"));
                 }
+                HookHealth::Broken => {
+                    problems.push(format!(
+                        "  ✗ {name} ({hook_file}) — broken: gitkit-owned copy, not your hook (fix with `gitkit hooks remove 00-preexisting`)"
+                    ));
+                }
                 HookHealth::Active => {}
             }
         }
@@ -304,6 +309,11 @@ fn print_hooks(repair: bool) -> Result<bool> {
                 let skip_note = if repair { " (repair skipped)" } else { "" };
                 println!("  ~ {hook_name}{skip_note} — modified: {first_cmd:?}");
             }
+            HookHealth::Broken => {
+                println!(
+                    "  ✗ {hook_name} — broken: gitkit-owned copy, not your hook (fix with `gitkit hooks remove 00-preexisting`)"
+                );
+            }
             HookHealth::Absent => {
                 // Unreachable in practice: we're iterating files that exist.
                 // Defensive only, in case the file vanished mid-scan.
@@ -354,6 +364,11 @@ fn print_dispatcher_parts(hooks_dir: &Path, hook_name: &str, repair: bool) -> Re
             }
             HookHealth::Modified => {
                 println!("  ~ {part_name} ({hook_name}) — modified since install");
+            }
+            HookHealth::Broken => {
+                println!(
+                    "  ✗ {part_name} ({hook_name}) — broken: gitkit-owned copy, not your hook (fix with `gitkit hooks remove 00-preexisting`)"
+                );
             }
             HookHealth::Absent => {}
         }

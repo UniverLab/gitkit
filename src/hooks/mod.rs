@@ -5,8 +5,11 @@ use std::{fs, path::Path};
 use crate::utils::{common_hooks_dir, confirm, find_repo_root};
 
 pub(crate) mod builtins;
+pub(crate) mod managed;
 mod message_rules;
 mod no_invisibles;
+
+pub(crate) use managed::is_gitkit_managed_hook;
 
 #[derive(Subcommand)]
 pub enum HooksCommand {
@@ -165,9 +168,17 @@ pub(crate) fn parts_dir(hooks_dir: &Path, hook_name: &str) -> std::path::PathBuf
 /// part is installed for it. Pure POSIX `sh` — no dependency on the `gitkit`
 /// binary, since it runs on the commit/push hot path and must not acquire new
 /// ways to fail (same reasoning as the lock hooks in `src/lock/mod.rs`).
+/// Carries a recursion-depth guard (`GITKIT_HOOK_DEPTH`) so a part that
+/// chains back into the dispatcher — e.g. an adopted lock-hook copy — fails
+/// fast with `gitkit: hook recursion detected` instead of fork-bombing.
+/// Backup files (`*.gitkit-orig`) are never executed as parts: they are what
+/// a lock hook chains to, so running them here would re-enter this loop.
 pub(crate) fn dispatcher_script(hook_name: &str) -> String {
     format!(
         r#"#!/bin/sh
+depth=${{GITKIT_HOOK_DEPTH:-0}}
+if [ "$depth" -ge 4 ]; then echo "gitkit: hook recursion detected" >&2; exit 1; fi
+export GITKIT_HOOK_DEPTH=$((depth + 1))
 # Installed by gitkit. Runs every executable part in
 # .git/hooks/gitkit.d/{hook_name}/, in sorted order, passing this hook's own
 # arguments through. The first part to exit non-zero stops here and the rest
@@ -176,6 +187,9 @@ dir=$(dirname "$0")/gitkit.d/{hook_name}
 if [ -d "$dir" ]; then
   for part in "$dir"/*; do
     [ -f "$part" ] && [ -x "$part" ] || continue
+    case "$part" in
+      *.gitkit-orig) continue;;
+    esac
     "$part" "$@"
     status=$?
     if [ "$status" -ne 0 ]; then
@@ -226,6 +240,9 @@ fn ensure_dispatcher(dir: &Path, hook_name: &str) -> Result<()> {
     } else {
         let content = fs::read_to_string(&hook_path).unwrap_or_default();
         if !is_dispatcher(&content, hook_name) {
+            if managed::handle_managed_hook(dir, hook_name)? {
+                return Ok(());
+            }
             migrate_existing_hook(&parts, hook_name, &content)?;
         }
     }
@@ -317,7 +334,7 @@ pub(crate) fn install_part(hook_name: &str, part_name: &str, script: &str) -> Re
 /// last part's removal leaves that replacement (and, if present, the
 /// preserved pre-existing hook) alone in `gitkit.d/` rather than overwriting
 /// or deleting what the user put there.
-fn remove_part(dir: &Path, hook_name: &str, part_name: &str) -> Result<()> {
+pub(crate) fn remove_part(dir: &Path, hook_name: &str, part_name: &str) -> Result<()> {
     let parts = parts_dir(dir, hook_name);
     let part_path = parts.join(part_name);
     fs::remove_file(&part_path).with_context(|| format!("Failed to remove hook '{part_name}'"))?;
@@ -367,6 +384,13 @@ pub(crate) fn classify_part(dir: &Path, hook_name: &str, part_name: &str) -> Res
 
     let bytes =
         fs::read(&part_path).with_context(|| format!("Failed to read part '{part_name}'"))?;
+    if part_name == PRESERVED_PART_NAME {
+        if let Ok(content) = std::str::from_utf8(&bytes) {
+            if is_gitkit_managed_hook(content) {
+                return Ok(HookHealth::Broken);
+            }
+        }
+    }
     let recognized = match std::str::from_utf8(&bytes) {
         Ok(content) => {
             part_name == PRESERVED_PART_NAME
@@ -387,7 +411,7 @@ pub(crate) fn classify_part(dir: &Path, hook_name: &str, part_name: &str) -> Res
     }
 }
 
-const VALID_HOOKS: &[&str] = &[
+pub(crate) const VALID_HOOKS: &[&str] = &[
     "applypatch-msg",
     "commit-msg",
     "fsmonitor-watchman",
@@ -594,6 +618,11 @@ fn list(available: bool) -> Result<()> {
             println!("{h}");
         }
     }
+    for hook in managed::broken_preserved_hooks(&dir) {
+        println!(
+            "  ✗ 00-preexisting ({hook}) — broken: gitkit-owned copy, not your hook; run `gitkit hooks remove 00-preexisting`"
+        );
+    }
     Ok(())
 }
 
@@ -603,6 +632,14 @@ fn remove(hook: &str, yes: bool, _dry_run: bool) -> Result<()> {
 
 pub(crate) fn remove_hook(hook: &str, _yes: bool) -> Result<()> {
     let dir = hooks_dir()?;
+
+    if hook == PRESERVED_PART_NAME {
+        let removed = managed::remove_broken_preserved(&dir)?;
+        for hook_name in &removed {
+            println!("Removed broken '00-preexisting' ({hook_name}).");
+        }
+        return Ok(());
+    }
 
     if let Some(builtin) = builtins::get(hook) {
         let part_path = parts_dir(&dir, builtin.hook).join(builtin.name);
@@ -679,6 +716,10 @@ pub(crate) enum HookHealth {
     /// Content matches no builtin AND the file is not executable — git silently
     /// ignores it. Both facts are reported: the user must learn it does not run.
     ModifiedDormant,
+    /// A `00-preexisting` part that is itself a gitkit-owned file (e.g. an
+    /// adopted lock hook): running it would re-enter the hook chain.
+    /// Remove with `gitkit hooks remove 00-preexisting`.
+    Broken,
     /// No file at this hook's path.
     Absent,
 }
