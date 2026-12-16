@@ -158,10 +158,19 @@ fi
 const BRANCH_NAMING: &str = r#"#!/bin/sh
 # gitkit-builtin: branch-naming
 branch=$(git symbolic-ref --short HEAD)
-pattern='^(main|master|develop|release/.+|hotfix/.+|feat/.+|feature/.+|fix/.+|chore/.+)$'
+default_pattern='^(main|master|develop|release/.+|hotfix/.+|feat/.+|feature/.+|fix/.+|chore/.+|canopy/.+)$'
+default_display='main|master|develop|release/*|hotfix/*|feat/*|feature/*|fix/*|chore/*|canopy/*'
+override_pattern=$(git config --get gitkit.branchPattern 2>/dev/null || true)
+if [ -n "$override_pattern" ]; then
+  pattern="$override_pattern"
+  display="$override_pattern"
+else
+  pattern="$default_pattern"
+  display="$default_display"
+fi
 if ! echo "$branch" | grep -qE "$pattern"; then
   echo "ERROR: Branch name '$branch' does not match naming convention."
-  echo "Expected pattern: main|master|develop|release/*|hotfix/*|feat/*|feature/*|fix/*|chore/*"
+  echo "Expected pattern: $display"
   exit 1
 fi
 "#;

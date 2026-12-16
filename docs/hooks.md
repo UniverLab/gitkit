@@ -158,6 +158,23 @@ Revert (`Revert "..."`), merge (`Merge branch '...'`), `fixup!` and
 `squash!` commit messages are auto-generated and are always accepted
 regardless of rules.
 
+### `branch-naming`
+
+Validates that the current branch name matches
+`main|master|develop|release/*|hotfix/*|feat/*|feature/*|fix/*|chore/*|canopy/*`.
+The `canopy/*` prefix covers branches created by Canopy sandbox runs, so
+commits inside a sandbox are not refused for their branch name.
+
+Override the pattern per repository with `git config gitkit.branchPattern`:
+
+```bash
+git config gitkit.branchPattern '^(main|release/.+|PROJ-[0-9]+/.+)$'
+```
+
+When set and non-empty, the hook validates the branch name against that
+extended regex instead of the default, and prints the override as the
+expected pattern when the branch is refused.
+
 ### `no-invisibles`
 
 Rejects a commit that **adds** a line containing an invisible Unicode

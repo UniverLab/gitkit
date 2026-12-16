@@ -494,7 +494,16 @@ fn add_builtin_part(
 
     if part_path.exists() && !force {
         let existing = fs::read_to_string(&part_path).unwrap_or_default();
-        if existing.trim() != script.trim()
+        // A part carrying this builtin's own marker is gitkit-owned: an
+        // outdated copy is refreshed silently, the same way
+        // `migrate_builtin_part` replaces one during dispatcher migration.
+        // Anything else (a hand-edited part that dropped the marker, or a
+        // foreign script under this name) still asks first.
+        let owned_outdated = existing.trim() != script.trim()
+            && extract_marker(&existing).is_some_and(|name| name == builtin.name);
+        if owned_outdated {
+            println!("Updating outdated builtin: {}", builtin.name);
+        } else if existing.trim() != script.trim()
             && !confirm(
                 &format!("Hook '{}' already exists. Overwrite?", builtin.name),
                 yes,

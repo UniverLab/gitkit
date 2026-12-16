@@ -2337,3 +2337,129 @@ fn broken_preexisting_lock_copy_guarded_flagged_and_removed() {
     let (ok, msg) = bounded_commit(dir.path(), "commit after cleanup");
     assert!(ok, "commit should succeed after cleanup: {msg}");
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// `branch-naming` builtin: canopy/* default + gitkit.branchPattern override
+// ═══════════════════════════════════════════════════════════════════════════
+
+fn checkout_branch(dir: &std::path::Path, name: &str) {
+    let status = git()
+        .args(["checkout", "-b", name])
+        .current_dir(dir)
+        .status()
+        .expect("Failed to run git checkout -b");
+    assert!(status.success(), "git checkout -b {name} failed");
+}
+
+fn install_branch_naming(dir: &std::path::Path) {
+    let (ok, msg) = gitkit_output(&["hooks", "add", "--yes", "--force", "branch-naming"], dir);
+    assert!(ok, "hooks add branch-naming failed: {msg}");
+}
+
+#[test]
+fn branch_naming_accepts_canopy_sandbox_branch_by_default() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    install_branch_naming(dir.path());
+
+    checkout_branch(dir.path(), "canopy/sandbox-abc");
+    let (ok, msg) = bounded_commit(dir.path(), "sandbox commit");
+    assert!(ok, "commit on canopy/sandbox-abc should succeed: {msg}");
+}
+
+#[test]
+fn branch_naming_refuses_wip_and_prints_default_pattern() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    install_branch_naming(dir.path());
+
+    checkout_branch(dir.path(), "wip");
+    let (ok, msg) = bounded_commit(dir.path(), "wip commit");
+    assert!(!ok, "commit on wip should fail");
+    assert!(
+        msg.contains("does not match naming convention"),
+        "message was: {msg}"
+    );
+    assert!(
+        msg.contains(
+            "main|master|develop|release/*|hotfix/*|feat/*|feature/*|fix/*|chore/*|canopy/*"
+        ),
+        "message was: {msg}"
+    );
+}
+
+#[test]
+fn branch_naming_override_accepts_custom_and_refuses_default_accepted() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    install_branch_naming(dir.path());
+
+    let status = git()
+        .args(["config", "gitkit.branchPattern", "^(main|custom/.+)$"])
+        .current_dir(dir.path())
+        .status()
+        .expect("Failed to set gitkit.branchPattern");
+    assert!(status.success());
+
+    checkout_branch(dir.path(), "custom/thing");
+    let (ok, msg) = bounded_commit(dir.path(), "custom commit");
+    assert!(ok, "override should accept custom/thing: {msg}");
+
+    checkout_branch(dir.path(), "feat/x");
+    let (ok, msg) = bounded_commit(dir.path(), "feat commit");
+    assert!(
+        !ok,
+        "override should refuse feat/x even though the default accepts it"
+    );
+    assert!(
+        msg.contains("^(main|custom/.+)$"),
+        "error must name the active override pattern, message was: {msg}"
+    );
+}
+
+#[test]
+fn branch_naming_reinstall_over_older_marked_script_updates_it() {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    install_branch_naming(dir.path());
+
+    let part = dir
+        .path()
+        .join(".git")
+        .join("hooks")
+        .join("gitkit.d")
+        .join("pre-commit")
+        .join("branch-naming");
+    let current = std::fs::read_to_string(&part).unwrap();
+    assert!(
+        current.contains("canopy/"),
+        "installed script should carry the canopy prefix, was: {current}"
+    );
+
+    // Simulate a hook installed by an older gitkit: same marker, old pattern.
+    let outdated = "#!/bin/sh\n# gitkit-builtin: branch-naming\nbranch=$(git symbolic-ref --short HEAD)\npattern='^(main|master|develop|release/.+|hotfix/.+|feat/.+|feature/.+|fix/.+|chore/.+)$'\nif ! echo \"$branch\" | grep -qE \"$pattern\"; then\n  echo \"ERROR: Branch name '$branch' does not match naming convention.\"\n  echo \"Expected pattern: main|master|develop|release/*|hotfix/*|feat/*|feature/*|fix/*|chore/*\"\n  exit 1\nfi\n";
+    std::fs::write(&part, outdated).unwrap();
+    make_executable(&part);
+
+    // Reinstall with no flags and a closed stdin: a marked gitkit-owned part
+    // refreshes silently instead of prompting, so this can never block.
+    let binary = gitkit_binary();
+    let out = Command::new(&binary)
+        .env("GITKIT_NO_UPDATE_CHECK", "1")
+        .env("HOME", dir.path())
+        .args(["hooks", "add", "branch-naming"])
+        .stdin(std::process::Stdio::null())
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run gitkit hooks add");
+    assert!(
+        out.status.success(),
+        "reinstall over a marked outdated script should succeed"
+    );
+
+    let refreshed = std::fs::read_to_string(&part).unwrap();
+    assert_eq!(
+        refreshed, current,
+        "reinstall must rewrite the outdated marked script to the current builtin"
+    );
+}
