@@ -24,6 +24,7 @@ Running `gitkit` with no command starts the interactive wizard.
 | `gitkit status --global --prune` | Also remove registry entries whose repo no longer exists |
 | `gitkit status --json` | Same status as machine-readable JSON on stdout (see below) |
 | `gitkit status --global --json` | Same machine-wide view as machine-readable JSON on stdout |
+| `gitkit status --scan <DIR>` | Discover repos with gitkit hooks under DIR and register them |
 
 With `--json`, stdout carries exactly one JSON object and nothing else — no
 banners, no status lines, no update notice — so another program can parse it
@@ -42,8 +43,8 @@ path: `path`, `exists`, `healthy`, `hooks` with `name`, `hook`, `health`
 where health adds `absent`, and `lock` which is `null` for gone repos) plus
 `summary` (`total`, `healthy`, `gone`, `dormant`, `pruned`; `pruned` is `0`
 unless `--prune` removed gone entries). A bare `--global` never modifies the
-registry; only `--prune` removes entries.
-| `gitkit status --scan <DIR>` | Discover repos with gitkit hooks under DIR and register them |
+registry; only `--prune` removes entries. Combined with `--scan`,
+`--json` ignores the scan and emits the repo JSON payload instead.
 | `gitkit clone <repo> [dir]` | Clone a repository and run the wizard |
 | `gitkit clone -b <branch> <repo>` | Clone a specific branch |
 
