@@ -59,12 +59,17 @@ always accepted regardless of body.
 
 ### `no-trailers`
 
-Rejects a commit whose message contains a `Co-Authored-By:`, `Assisted-By:`
-or `AI-Assisted-By:` line naming a known AI vendor no-reply address (at
-minimum `noreply@anthropic.com`), a `Claude-Session:` line, or a "Generated
-with" line. Genuine human `Co-Authored-By:` trailers are left untouched — a
-rule in a prompt is advisory, this hook is not. The commit is refused with
-the offending line and its line number; it never rewrites your message.
+Rejects a commit whose message contains any of the attribution trailer keys
+`Co-Authored-By:`, `Signed-off-by:`, `Generated-with:`, `Assisted-By:`,
+`AI-Assisted-By:` or `Claude-Session:` (matched case-insensitively, with
+optional whitespace before the colon), or the phrase "Generated with". Every
+line of the message is scanned — including the subject line, so a trailer
+smuggled onto the subject after a semicolon is rejected too. Ordinary
+subjects carrying a colon or an email address without a trailer key are
+accepted. Revert (`Revert "..."`), merge (`Merge branch '...'`), `fixup!`
+and `squash!` commit messages are auto-generated, not hand-authored, and are
+always accepted. The commit is refused with the offending line and its line
+number; it never rewrites your message.
 
 ### `message-rules`
 
