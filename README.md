@@ -239,10 +239,18 @@ gitkit update [--check] [--yes]
 - Fetches the latest **stable** GitHub release — drafts, prereleases and
   non-semver tags are ignored — and compares it to the running version.
 - Downloads the release asset for the current target triple (for example
-  `gitkit-v0.6.0-x86_64-unknown-linux-musl.tar.gz`) and verifies its SHA256
-  against the release's `SHA256SUMS.txt` whenever one ships.
+  `gitkit-v0.6.0-x86_64-unknown-linux-musl.tar.gz` on Linux, or
+  `gitkit-v0.6.0-x86_64-pc-windows-msvc.zip` on Windows x86_64, which carries
+  `gitkit.exe`) and verifies its SHA256 against the release's `SHA256SUMS.txt`
+  whenever one ships.
 - Swaps the binary atomically — a temporary file in the same directory, then a
-  rename — so the replacement either happens completely or not at all.
+  rename — so the replacement either happens completely or not at all (on
+  Windows the running `.exe` is moved aside to `<exe>.old` first, since a
+  running executable cannot be replaced in place; stale `<exe>.old` backups are
+  cleaned up on the next update).
+- On a platform with no published asset, prints a notice that self-update is
+  unavailable there and changes nothing — download the binary from GitHub
+  Releases or run `cargo install --force gitkit` instead — without asking.
 - Refuses to touch a cargo-managed install: it prints
   `installed with cargo — run: cargo install --force gitkit` instead of
   downloading anything.
