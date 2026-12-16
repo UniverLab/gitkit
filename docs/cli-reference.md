@@ -118,8 +118,14 @@ response — after one stderr line naming the cause.
 **No**, so gitkit never rewrites itself behind your back. Drafts, prereleases
 and non-semver tags are skipped, the downloaded asset is SHA256-verified
 against the release's `SHA256SUMS.txt` when one ships, and the binary is
-swapped atomically (same-directory temporary file plus rename). A cargo-managed
-install is left alone — the command prints
+swapped atomically (same-directory temporary file plus rename; on Windows the
+running `.exe` is moved aside to `<exe>.old` first, since a running executable
+cannot be replaced in place). Windows x86_64 self-updates from the published
+`.zip` asset (`gitkit-vX.Y.Z-x86_64-pc-windows-msvc.zip`); other platforms use
+`.tar.gz`. On a platform with no published asset the command prints a notice
+that self-update is unavailable there (naming the platform and pointing at
+GitHub Releases or `cargo install --force gitkit`) and changes nothing.
+A cargo-managed install is left alone — the command prints
 `installed with cargo — run: cargo install --force gitkit`. Requests honour
 `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (upper and lower case), the same way
 the other UniverLab tools do, and version lines print no `v` prefix

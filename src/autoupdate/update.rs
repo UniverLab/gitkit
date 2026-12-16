@@ -170,10 +170,17 @@ fn run_update_core(check: bool, yes: bool, deps: &UpdateDeps<'_>) -> Result<i32>
         return Ok(0);
     }
 
-    let target = deps
-        .target
-        .as_ref()
-        .map_err(|error| anyhow!("target resolution failed: {error}"))?;
+    // Capability gate: on a platform with no published asset, say how to
+    // update by hand and stop before the prompt or any download.
+    let target = match deps.target.as_ref() {
+        Ok(target) => *target,
+        Err(reason) => {
+            println!(
+                "self-update is not available on this platform ({reason}); download the latest release from https://github.com/{GITHUB_REPO}/releases or run: cargo install --force gitkit"
+            );
+            return Ok(0);
+        }
+    };
     if !yes && !(deps.confirm)() {
         println!("Aborted.");
         return Ok(0);
@@ -263,13 +270,13 @@ pub(super) fn fetch_releases_with(fetcher: &dyn ReleaseFetcher) -> Result<Vec<Gi
 // ── Target and installation-path helpers ────────────────────────
 
 /// Resolve a target triple from explicit OS/architecture inputs. Windows
-/// ships as a `.zip`, which this updater does not handle: refuse loudly
-/// before anything is downloaded.
+/// x86_64 ships as a `.zip` asset; every other platform ships `.tar.gz`.
 pub fn target_for(os: &str, arch: &str) -> Result<&'static str> {
     match (os, arch) {
         ("linux", "x86_64") => Ok("x86_64-unknown-linux-musl"),
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         ("macos", "x86_64") => Ok("x86_64-apple-darwin"),
+        ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc"),
         _ => bail!("unsupported target: {arch}-{os}"),
     }
 }
@@ -281,9 +288,15 @@ pub fn resolve_target() -> Result<&'static str> {
 
 /// The exact release asset name, matching `rust-release.yml`'s Package step
 /// and `scripts/install.sh`: `gitkit-{tag}-{target}.tar.gz`, tag keeping its
-/// leading `v` (e.g. `gitkit-v0.6.0-x86_64-unknown-linux-musl.tar.gz`).
+/// leading `v` (e.g. `gitkit-v0.6.0-x86_64-unknown-linux-musl.tar.gz`);
+/// Windows targets ship a `.zip` instead
+/// (e.g. `gitkit-v0.6.0-x86_64-pc-windows-msvc.zip`).
 pub fn asset_name(tag: &str, target: &str) -> String {
-    format!("gitkit-{tag}-{target}.tar.gz")
+    if target.contains("windows") {
+        format!("gitkit-{tag}-{target}.zip")
+    } else {
+        format!("gitkit-{tag}-{target}.tar.gz")
+    }
 }
 
 /// Return the cargo bin directory selected by the environment, falling back
@@ -335,6 +348,10 @@ pub fn download_and_extract_with(
     let bytes = downloader.download(&url)?;
     verify_checksum_if_present(downloader, tag, &asset, &bytes)?;
 
+    if asset.ends_with(".zip") {
+        return extract_zip_binary(&bytes, output);
+    }
+
     let decoder = flate2::read::GzDecoder::new(bytes.as_slice());
     let mut archive = tar::Archive::new(decoder);
     for entry in archive
@@ -357,6 +374,69 @@ pub fn download_and_extract_with(
             }
             return Ok(true);
         }
+    }
+    Ok(false)
+}
+
+/// Unpack the `gitkit.exe` entry (or a bare `gitkit` entry, when the zip
+/// carries no `.exe`) from an in-memory `.zip` archive into `output`.
+/// Returns `Ok(false)` when the archive holds no such entry.
+fn extract_zip_binary(bytes: &[u8], output: &Path) -> Result<bool> {
+    let cursor = std::io::Cursor::new(bytes);
+    let mut archive =
+        zip::ZipArchive::new(cursor).context("corrupt archive: failed to read zip entries")?;
+    // Prefer `gitkit.exe`; remember a bare `gitkit` entry as the fallback.
+    let mut fallback: Option<usize> = None;
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index(index)
+            .context("corrupt archive: failed to read entry")?;
+        let name = file
+            .name()
+            .context("corrupt archive: failed to read entry name")?
+            .into_owned();
+        if file.is_dir() {
+            continue;
+        }
+        let base = Path::new(&name)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_string();
+        drop(file);
+        if base == "gitkit.exe" {
+            let mut entry = archive
+                .by_index(index)
+                .context("corrupt archive: failed to read entry")?;
+            let mut out =
+                std::fs::File::create(output).context("failed to extract binary from archive")?;
+            std::io::copy(&mut entry, &mut out).context("failed to extract binary from archive")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(output, std::fs::Permissions::from_mode(0o755))
+                    .context("failed to make the new binary executable")?;
+            }
+            return Ok(true);
+        }
+        if base == "gitkit" && fallback.is_none() {
+            fallback = Some(index);
+        }
+    }
+    if let Some(index) = fallback {
+        let mut entry = archive
+            .by_index(index)
+            .context("corrupt archive: failed to read entry")?;
+        let mut out =
+            std::fs::File::create(output).context("failed to extract binary from archive")?;
+        std::io::copy(&mut entry, &mut out).context("failed to extract binary from archive")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(output, std::fs::Permissions::from_mode(0o755))
+                .context("failed to make the new binary executable")?;
+        }
+        return Ok(true);
     }
     Ok(false)
 }
@@ -402,8 +482,10 @@ fn verify_checksum_if_present(
 /// Replace `current_exe` from a staged file using a same-directory temp file
 /// plus a rename, so the running binary is swapped atomically and never
 /// written in place. Falls back to a copy where a rename over the target is
-/// not possible (Windows, exotic mounts).
+/// not possible (exotic mounts), and to a rename-aside swap where the target
+/// cannot be replaced while it runs (a Windows `.exe`).
 pub fn replace_binary(staged: &Path, current_exe: &Path) -> Result<()> {
+    cleanup_stale_backup(current_exe);
     let parent = current_exe
         .parent()
         .context("cannot determine the gitkit executable directory")?;
@@ -427,7 +509,48 @@ pub fn replace_binary(staged: &Path, current_exe: &Path) -> Result<()> {
 
     // The NamedTempFile stays alive until this function returns, so the
     // staged bytes are still available after a failed rename.
-    std::fs::copy(temporary.path(), current_exe)
-        .context("failed to replace binary (copy fallback)")?;
+    if std::fs::copy(temporary.path(), current_exe).is_ok() {
+        return Ok(());
+    }
+    rename_aside_replace(temporary.path(), current_exe)
+}
+
+/// The backup path a rename-aside swap parks the running binary at:
+/// `<exe>.old` next to the executable.
+pub fn backup_path(current_exe: &Path) -> PathBuf {
+    let mut backup = current_exe.as_os_str().to_owned();
+    backup.push(".old");
+    PathBuf::from(backup)
+}
+
+/// Best-effort removal of a stale `<exe>.old` backup left by an earlier
+/// update. Never fails: leftover backups must not block an update.
+pub fn cleanup_stale_backup(current_exe: &Path) {
+    let _ = std::fs::remove_file(backup_path(current_exe));
+}
+
+/// Swap the running binary aside so a new one can take its place: move
+/// `current_exe` to `<exe>.old`, then move or copy `staged` into
+/// `current_exe`. When the new binary cannot be put in place, the backup is
+/// moved back so `current_exe` is left intact; a stale backup is never kept
+/// after a successful swap.
+pub fn rename_aside_replace(staged: &Path, current_exe: &Path) -> Result<()> {
+    let backup = backup_path(current_exe);
+    let _ = std::fs::remove_file(&backup);
+    std::fs::rename(current_exe, &backup).context("failed to move current binary aside")?;
+    let installed = std::fs::rename(staged, current_exe).map_or_else(
+        |_| {
+            std::fs::copy(staged, current_exe)
+                .map(|_| ())
+                .context("failed to replace binary (copy fallback)")
+        },
+        |()| Ok(()),
+    );
+    if let Err(error) = installed {
+        let _ = std::fs::remove_file(current_exe);
+        let _ = std::fs::rename(&backup, current_exe);
+        return Err(error);
+    }
+    let _ = std::fs::remove_file(&backup);
     Ok(())
 }

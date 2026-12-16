@@ -334,6 +334,21 @@ fn check_deps<'a>(
     }
 }
 
+fn gitkit_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buffer);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, contents) in entries {
+            writer.start_file(*name, options).unwrap();
+            std::io::Write::write_all(&mut writer, contents).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    buffer.into_inner()
+}
+
 fn gitkit_tar_bytes(contents: &[u8]) -> Vec<u8> {
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
@@ -522,6 +537,114 @@ fn replace_binary_replaces_target_atomically() {
     }
 }
 
+#[test]
+fn download_and_extract_zip_uses_the_gitkit_exe_entry() {
+    let downloader = recording_downloader(gitkit_zip_bytes(&[("gitkit.exe", b"data")]), None);
+    let output = tempfile::NamedTempFile::new().unwrap();
+    assert!(super::update::download_and_extract_with(
+        &downloader,
+        &fake_newer_tag(),
+        "x86_64-pc-windows-msvc",
+        output.path()
+    )
+    .unwrap());
+    assert_eq!(std::fs::read(output.path()).unwrap(), b"data");
+    assert!(downloader.called.get());
+}
+
+#[test]
+fn download_and_extract_zip_falls_back_to_bare_gitkit_entry() {
+    let downloader = recording_downloader(gitkit_zip_bytes(&[("gitkit", b"data")]), None);
+    let output = tempfile::NamedTempFile::new().unwrap();
+    assert!(super::update::download_and_extract_with(
+        &downloader,
+        &fake_newer_tag(),
+        "x86_64-pc-windows-msvc",
+        output.path()
+    )
+    .unwrap());
+    assert_eq!(std::fs::read(output.path()).unwrap(), b"data");
+}
+
+#[test]
+fn download_and_extract_zip_returns_false_when_missing() {
+    let downloader = recording_downloader(gitkit_zip_bytes(&[("other.txt", b"data")]), None);
+    let output = tempfile::NamedTempFile::new().unwrap();
+    assert!(!super::update::download_and_extract_with(
+        &downloader,
+        &fake_newer_tag(),
+        "x86_64-pc-windows-msvc",
+        output.path()
+    )
+    .unwrap());
+}
+
+#[test]
+fn download_and_extract_zip_verifies_checksum() {
+    use sha2::{Digest, Sha256};
+
+    let tag = fake_newer_tag();
+    let asset = super::update::asset_name(&tag, "x86_64-pc-windows-msvc");
+    let bytes = gitkit_zip_bytes(&[("gitkit.exe", b"data")]);
+    let hex: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let sums = format!("{hex}  {asset}\n").into_bytes();
+    let downloader = recording_downloader(bytes, Some(sums));
+    let output = tempfile::NamedTempFile::new().unwrap();
+    assert!(super::update::download_and_extract_with(
+        &downloader,
+        &tag,
+        "x86_64-pc-windows-msvc",
+        output.path()
+    )
+    .unwrap());
+    assert_eq!(std::fs::read(output.path()).unwrap(), b"data");
+}
+
+#[test]
+fn rename_aside_replace_restores_current_exe_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("gitkit.exe");
+    std::fs::write(&target, b"old").unwrap();
+    // A staged path that does not exist: neither the move nor the copy can
+    // put the new binary in place, so the backup must come back.
+    let staged = dir.path().join("missing-staged");
+    let error = super::update::rename_aside_replace(&staged, &target).unwrap_err();
+    assert!(
+        error.to_string().contains("failed to replace binary"),
+        "unexpected error: {error:#}"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert!(!super::update::backup_path(&target).exists());
+}
+
+#[test]
+fn rename_aside_replace_swaps_and_cleans_up_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join("staged");
+    let target = dir.path().join("gitkit.exe");
+    std::fs::write(&staged, b"new").unwrap();
+    std::fs::write(&target, b"old").unwrap();
+    super::update::rename_aside_replace(&staged, &target).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert!(!super::update::backup_path(&target).exists());
+}
+
+#[test]
+fn replace_binary_cleans_up_stale_old_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join("staged");
+    let target = dir.path().join("gitkit");
+    std::fs::write(&staged, b"new").unwrap();
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::write(super::update::backup_path(&target), b"stale").unwrap();
+    super::update::replace_binary(&staged, &target).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert!(!super::update::backup_path(&target).exists());
+}
+
 // ── Checksum verification ───────────────────────────────────────
 
 #[test]
@@ -661,19 +784,40 @@ fn install_with_yes_replaces_binary() {
 }
 
 #[test]
-fn install_unsupported_target_errors_before_downloading() {
+fn check_reports_update_even_when_target_is_unsupported() {
     let downloader = recording_downloader(Vec::new(), None);
     let deps = super::update::UpdateDeps {
         current: CURRENT,
         releases: Ok(vec![newer_release()]),
         exe: Path::new("/tmp/gitkit-update-test/gitkit"),
         cargo_bin: Path::new("/tmp/gitkit-update-test/not-cargo"),
-        target: Err("unsupported target: x86_64-windows".to_string()),
+        target: Err("unsupported target: x86_64-freebsd".to_string()),
         downloader: &downloader,
-        confirm: &|| panic!("target failure must surface before the prompt"),
+        confirm: &|| panic!("--check must return before the prompt"),
     };
-    let error = super::update::run_update_with(false, true, &deps).unwrap_err();
-    assert!(error.to_string().contains("x86_64-windows"));
+    assert_eq!(
+        super::update::run_update_with(true, false, &deps).unwrap(),
+        1
+    );
+    assert!(!downloader.called.get());
+}
+
+#[test]
+fn install_unsupported_target_is_gated_before_downloading() {
+    let downloader = recording_downloader(Vec::new(), None);
+    let deps = super::update::UpdateDeps {
+        current: CURRENT,
+        releases: Ok(vec![newer_release()]),
+        exe: Path::new("/tmp/gitkit-update-test/gitkit"),
+        cargo_bin: Path::new("/tmp/gitkit-update-test/not-cargo"),
+        target: Err("unsupported target: x86_64-freebsd".to_string()),
+        downloader: &downloader,
+        confirm: &|| panic!("the capability gate must answer before the prompt"),
+    };
+    assert_eq!(
+        super::update::run_update_with(false, true, &deps).unwrap(),
+        0
+    );
     assert!(!downloader.called.get());
 }
 
@@ -738,8 +882,28 @@ fn target_for_names_every_supported_platform() {
         super::update::target_for("macos", "x86_64").unwrap(),
         "x86_64-apple-darwin"
     );
-    let error = super::update::target_for("windows", "x86_64").unwrap_err();
-    assert!(error.to_string().contains("x86_64-windows"));
+    assert_eq!(
+        super::update::target_for("windows", "x86_64").unwrap(),
+        "x86_64-pc-windows-msvc"
+    );
+    let error = super::update::target_for("freebsd", "x86_64").unwrap_err();
+    assert!(error.to_string().contains("x86_64-freebsd"));
+}
+
+#[test]
+fn asset_name_uses_zip_on_windows_and_tarball_elsewhere() {
+    assert_eq!(
+        super::update::asset_name("v1.2.3", "x86_64-pc-windows-msvc"),
+        "gitkit-v1.2.3-x86_64-pc-windows-msvc.zip"
+    );
+    assert_eq!(
+        super::update::asset_name("v1.2.3", "x86_64-unknown-linux-musl"),
+        "gitkit-v1.2.3-x86_64-unknown-linux-musl.tar.gz"
+    );
+    assert_eq!(
+        super::update::asset_name("v1.2.3", "aarch64-apple-darwin"),
+        "gitkit-v1.2.3-aarch64-apple-darwin.tar.gz"
+    );
 }
 
 #[test]
