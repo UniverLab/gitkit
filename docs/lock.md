@@ -27,7 +27,7 @@ or modify which operations are locked without removing the existing lock.
 
 ## How it works
 
-`gitkit lock` writes a small JSON state file at `.git/gitkit.lock` and
+`gitkit lock` writes a small JSON state file at `<git-dir>/gitkit.lock` (`.git/gitkit.lock` in a normal checkout) and
 installs hooks that read it. The hooks are pure POSIX `sh` — no dependency
 on the `gitkit` binary — so they stay fast on every commit and push. A
 missing, empty, or malformed lock file is always treated as unlocked: a
@@ -42,8 +42,8 @@ If you already had a `pre-commit` or `pre-push` hook, it is backed up to
 still runs after the lock check passes. `gitkit unlock` restores them and
 removes the backups.
 
-The lock is per-repository, local only, and never committed or pushed —
-it lives entirely under `.git/`.
+The lock is local only, and never committed or pushed —
+it lives entirely under `.git/` (or that checkout's own git dir inside a linked worktree; see below).
 
 ### Linked worktrees
 
@@ -158,11 +158,12 @@ expired or malformed one), non-zero when one is active. The JSON is still
 written to stdout in both cases.
 
 `gitkit lock status --json` works from any directory inside the repository,
-the same as the human-readable form.
+the same as the human-readable form. Inside a linked worktree both forms
+report that worktree's lock only.
 
 ## File format: `.git/gitkit.lock`
 
-The lock state lives at `.git/gitkit.lock` as a single line of JSON. A
+The lock state lives at `.git/gitkit.lock` (the checkout's own git dir inside a linked worktree) as a single line of JSON. A
 consumer may read this file directly instead of shelling out to
 `gitkit lock status --json` — both read the same file, and the schema
 below is the supported contract for either path.
@@ -187,7 +188,7 @@ Notes for a direct reader:
 - Treat an unparseable file the same as a missing one: unlocked. gitkit's
   own hooks and `status` do the same, so a corrupt file never blocks
   anything on either side.
-- This file is local only, lives entirely under `.git/`, and is never
+- This file is local only, lives entirely under `.git/` (or the worktree's git dir), and is never
   committed or pushed.
 
 ## Limitations: `--no-verify` bypass
