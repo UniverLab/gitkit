@@ -1867,3 +1867,232 @@ fn cli_init_without_a_terminal_exits_nonzero() {
         "init without a terminal must fail, not silently succeed"
     );
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Lock / linked-worktree integration tests (real git worktree, real commit)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Sets up `dir` as a git repo with one commit, then adds a linked worktree
+/// at `dir/<name>` and returns its path. Keeps the style of the lock
+/// fixtures above: real `git`, real commits, no network.
+fn init_repo_with_worktree(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    init_git_repo(dir);
+    let (ok, _) = git_commit_allow_empty(dir, "initial commit");
+    assert!(ok, "initial commit should succeed");
+    let wt = dir.join(name);
+    let status = git()
+        .args(["worktree", "add", wt.to_str().unwrap()])
+        .current_dir(dir)
+        .status()
+        .expect("Failed to run git worktree add");
+    assert!(status.success(), "git worktree add {name} failed");
+    // The linked worktree's `.git` is a file pointing at its per-worktree
+    // gitdir — the exact layout this fix is about.
+    let dot_git = std::fs::read_to_string(wt.join(".git")).unwrap();
+    assert!(
+        dot_git.trim_start().starts_with("gitdir:"),
+        ".git in a linked worktree must be a gitdir file, was: {dot_git}"
+    );
+    wt
+}
+
+fn gitkit(args: &[&str], dir: &std::path::Path) -> std::process::Output {
+    let binary = gitkit_binary();
+    Command::new(&binary)
+        // Never let a test hit the network via the update check.
+        .env("GITKIT_NO_UPDATE_CHECK", "1")
+        .env("HOME", dir)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("Failed to run gitkit")
+}
+
+/// Resolve the worktree gitdir the same way `resolve_git_dir` does: read
+/// the `gitdir:` line out of `<wt>/.git`, resolving relative paths against
+/// the worktree root. Only touches temp dirs.
+fn worktree_gitdir(wt: &std::path::Path) -> std::path::PathBuf {
+    let dot_git = std::fs::read_to_string(wt.join(".git")).unwrap();
+    let rel = dot_git
+        .trim()
+        .strip_prefix("gitdir:")
+        .unwrap()
+        .trim()
+        .to_string();
+    let base = std::path::PathBuf::from(&rel);
+    if base.is_absolute() {
+        base
+    } else {
+        wt.join(base)
+    }
+}
+
+#[test]
+fn lock_worktree_lock_blocks_only_that_worktree() {
+    let dir = TempDir::new().unwrap();
+    let wt = init_repo_with_worktree(dir.path(), "wt");
+    let wt_gitdir = worktree_gitdir(&wt);
+    assert!(wt_gitdir.is_dir(), "worktree gitdir must exist");
+
+    // Lock from inside the linked worktree.
+    let out = gitkit(&["lock", "--reason", "worktree session"], &wt);
+    assert!(out.status.success());
+
+    // The lock file lives in the worktree's gitdir, never in the main one.
+    assert!(
+        wt_gitdir.join("gitkit.lock").exists(),
+        "lock file must be written to the worktree gitdir"
+    );
+    assert!(
+        !dir.path().join(".git").join("gitkit.lock").exists(),
+        "locking a worktree must not write the main checkout's lock file"
+    );
+    // Hooks still install into the shared common hooks directory.
+    assert!(
+        dir.path()
+            .join(".git")
+            .join("hooks")
+            .join("pre-commit")
+            .exists(),
+        "pre-commit hook must install into the common hooks dir"
+    );
+
+    // The worktree's own commits block; the main checkout is unaffected.
+    let (ok, msg) = git_commit_allow_empty(&wt, "blocked in worktree");
+    assert!(!ok, "commit in the locked worktree should fail");
+    assert!(msg.contains("worktree session"), "message was: {msg}");
+    let (ok, _) = git_commit_allow_empty(dir.path(), "main stays free");
+    assert!(ok, "commit in the main checkout should succeed");
+
+    // `lock status --json` in the worktree reports its own lock only.
+    let out = gitkit(&["lock", "status", "--json"], &wt);
+    assert_eq!(out.status.code(), Some(1), "active lock must exit 1");
+    let payload = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        payload.contains("\"active\":true"),
+        "payload was: {payload}"
+    );
+    assert!(
+        payload.contains("worktree session"),
+        "payload was: {payload}"
+    );
+
+    // ... while the main checkout reports no lock.
+    let out = gitkit(&["lock", "status", "--json"], dir.path());
+    assert_eq!(out.status.code(), Some(0), "no lock must exit 0");
+    let payload = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        payload.contains("\"active\":false"),
+        "payload was: {payload}"
+    );
+
+    // Unlock from the worktree restores its commits; main is untouched.
+    let out = gitkit(&["unlock"], &wt);
+    assert!(out.status.success());
+    assert!(
+        !wt_gitdir.join("gitkit.lock").exists(),
+        "unlock must remove the worktree lock file"
+    );
+    let (ok, _) = git_commit_allow_empty(&wt, "commit after unlock");
+    assert!(ok, "commit in the worktree should succeed after unlock");
+}
+
+#[test]
+fn lock_worktree_isolation_across_two_worktrees_and_main() {
+    let dir = TempDir::new().unwrap();
+    let wt_a = init_repo_with_worktree(dir.path(), "wt-a");
+    let wt_b = {
+        let wt = dir.path().join("wt-b");
+        let status = git()
+            .args(["worktree", "add", wt.to_str().unwrap()])
+            .current_dir(dir.path())
+            .status()
+            .expect("Failed to run git worktree add");
+        assert!(status.success());
+        wt
+    };
+
+    // Lock worktree A: B and the main checkout keep committing.
+    let out = gitkit(&["lock", "--reason", "A locked"], &wt_a);
+    assert!(out.status.success());
+    let (ok, _) = git_commit_allow_empty(&wt_a, "blocked in A");
+    assert!(!ok, "commit in locked worktree A should fail");
+    let (ok, _) = git_commit_allow_empty(&wt_b, "B stays free");
+    assert!(ok, "commit in worktree B should succeed while A is locked");
+    let (ok, _) = git_commit_allow_empty(dir.path(), "main stays free");
+    assert!(ok, "commit in main should succeed while A is locked");
+
+    // Lock the main checkout too: B still commits, A and main block.
+    let out = gitkit(&["lock", "--reason", "main locked"], dir.path());
+    assert!(out.status.success());
+    let (ok, msg) = git_commit_allow_empty(dir.path(), "blocked in main");
+    assert!(!ok, "commit in locked main should fail");
+    assert!(msg.contains("main locked"), "message was: {msg}");
+    let (ok, msg) = git_commit_allow_empty(&wt_a, "still blocked in A");
+    assert!(!ok, "commit in A should still fail");
+    assert!(msg.contains("A locked"), "message was: {msg}");
+    let (ok, _) = git_commit_allow_empty(&wt_b, "B still free");
+    assert!(
+        ok,
+        "commit in worktree B should succeed while A and main are locked"
+    );
+
+    // Unlock everywhere: every checkout commits again.
+    let out = gitkit(&["unlock"], &wt_a);
+    assert!(out.status.success());
+    let out = gitkit(&["unlock"], dir.path());
+    assert!(out.status.success());
+    let (ok, _) = git_commit_allow_empty(&wt_a, "A free again");
+    assert!(ok, "commit in A should succeed after unlock");
+    let (ok, _) = git_commit_allow_empty(dir.path(), "main free again");
+    assert!(ok, "commit in main should succeed after unlock");
+}
+
+#[test]
+fn lock_worktree_backup_hook_chains_from_common_hooks_dir() {
+    let dir = TempDir::new().unwrap();
+    let wt = init_repo_with_worktree(dir.path(), "wt");
+    // A pre-existing user hook lives in the shared common hooks dir.
+    let common_hooks = dir.path().join(".git").join("hooks");
+    std::fs::create_dir_all(&common_hooks).unwrap();
+    let user_hook = "#!/bin/sh\necho user-hook-ran >&2\nexit 0\n";
+    std::fs::write(common_hooks.join("pre-commit"), user_hook).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(common_hooks.join("pre-commit"))
+            .unwrap()
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(common_hooks.join("pre-commit"), perms).unwrap();
+    }
+
+    // Lock commits so the user hook is backed up, then clear the lock's
+    // operations (same rewrite trick as the expired-lock fixture): the
+    // installed hook stays in place and fails open, so the worktree commit
+    // must chain into the backed-up user hook from the common hooks dir.
+    let out = gitkit(&["lock"], &wt);
+    assert!(out.status.success());
+    assert!(
+        common_hooks.join("pre-commit.gitkit-orig").exists(),
+        "user hook must be backed up next to the installed hook"
+    );
+    std::fs::write(
+        worktree_gitdir(&wt).join("gitkit.lock"),
+        r#"{"locked_at":"2000-01-01T00:00:00Z","expires_at":null,"reason":"cleared","operations":[]}"#,
+    )
+    .unwrap();
+
+    let (ok, msg) = git_commit_allow_empty(&wt, "commit chains to user hook");
+    assert!(ok, "commit should succeed - no operation is locked");
+    assert!(
+        msg.contains("user-hook-ran"),
+        "backed-up user hook must run via script-relative orig path, message was: {msg}"
+    );
+
+    let out = gitkit(&["unlock"], &wt);
+    assert!(out.status.success());
+    let restored = std::fs::read_to_string(common_hooks.join("pre-commit")).unwrap();
+    assert_eq!(restored, user_hook);
+    assert!(!common_hooks.join("pre-commit.gitkit-orig").exists());
+}

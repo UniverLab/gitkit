@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::Subcommand;
 use std::{fs, path::Path};
 
-use crate::utils::{confirm, find_repo_root};
+use crate::utils::{common_hooks_dir, confirm, find_repo_root};
 
 pub(crate) mod builtins;
 mod message_rules;
@@ -133,7 +133,7 @@ pub(crate) fn detect_builtin(hook_file: &str, content: &str) -> Option<&'static 
 }
 
 pub(crate) fn hooks_dir() -> Result<std::path::PathBuf> {
-    Ok(find_repo_root()?.join(".git").join("hooks"))
+    common_hooks_dir(&find_repo_root()?)
 }
 
 // ── composition: multiple builtins sharing one git hook ─────────────────────

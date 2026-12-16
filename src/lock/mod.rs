@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::hooks;
-use crate::utils::find_repo_root;
+use crate::utils::{common_hooks_dir, find_repo_root, resolve_git_dir};
 
 const LOCK_FILE_NAME: &str = "gitkit.lock";
 const BACKUP_SUFFIX: &str = "gitkit-orig";
@@ -21,7 +21,7 @@ const LOCK_HOOK_SCRIPT: &str = r#"#!/bin/sh
 
 git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
 lock_file="$git_dir/gitkit.lock"
-orig_hook="$git_dir/hooks/pre-commit.gitkit-orig"
+orig_hook="$(dirname "$0")/pre-commit.gitkit-orig"
 
 if [ -f "$lock_file" ]; then
   ops=$(sed -n 's/.*"operations":\[\([^]]*\)\].*/\1/p' "$lock_file" 2>/dev/null)
@@ -60,7 +60,7 @@ const REBASE_HOOK_SCRIPT: &str = r#"#!/bin/sh
 
 git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
 lock_file="$git_dir/gitkit.lock"
-orig_hook="$git_dir/hooks/pre-rebase.gitkit-orig"
+orig_hook="$(dirname "$0")/pre-rebase.gitkit-orig"
 
 if [ -f "$lock_file" ]; then
   ops=$(sed -n 's/.*"operations":\[\([^]]*\)\].*/\1/p' "$lock_file" 2>/dev/null)
@@ -155,7 +155,7 @@ const PUSH_HOOK_SCRIPT: &str = r#"#!/bin/sh
 
 git_dir=$(git rev-parse --git-dir 2>/dev/null) || { cat >/dev/null; exit 0; }
 lock_file="$git_dir/gitkit.lock"
-orig_hook="$git_dir/hooks/pre-push.gitkit-orig"
+orig_hook="$(dirname "$0")/pre-push.gitkit-orig"
 
 blocked=0
 if [ -f "$lock_file" ]; then
@@ -494,11 +494,11 @@ fn status_report(lf: &LockFile, now: &str) -> Vec<String> {
 }
 
 fn lock_file_path(root: &Path) -> PathBuf {
-    root.join(".git").join(LOCK_FILE_NAME)
+    resolve_git_dir(root).join(LOCK_FILE_NAME)
 }
 
 fn install_hook(spec: &HookSpec) -> Result<()> {
-    let dir = hooks::hooks_dir()?;
+    let dir = common_hooks_dir(&find_repo_root()?)?;
     fs::create_dir_all(&dir).context("Failed to create hooks directory")?;
     let hook_path = dir.join(spec.name);
     let backup_path = dir.join(format!("{}.{BACKUP_SUFFIX}", spec.name));
@@ -520,7 +520,7 @@ fn install_hook(spec: &HookSpec) -> Result<()> {
 /// Only touches the hook file if it's still the one gitkit installed —
 /// never clobbers a hook that was manually replaced after locking.
 fn uninstall_hook(spec: &HookSpec) -> Result<()> {
-    let dir = hooks::hooks_dir()?;
+    let dir = common_hooks_dir(&find_repo_root()?)?;
     let hook_path = dir.join(spec.name);
     let backup_path = dir.join(format!("{}.{BACKUP_SUFFIX}", spec.name));
 

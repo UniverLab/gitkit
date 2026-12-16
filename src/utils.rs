@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Walk up from CWD until we find a `.git` directory, like git itself does.
 pub(crate) fn find_repo_root() -> Result<PathBuf> {
@@ -13,6 +13,55 @@ pub(crate) fn find_repo_root() -> Result<PathBuf> {
         };
         dir = parent.to_path_buf();
     }
+}
+
+/// Resolve the per-worktree git dir for a repository root without spawning
+/// `git`: when `<root>/.git` is a directory it is the git dir, and when it
+/// is a file (a linked worktree) its `gitdir: <path>` line names the
+/// worktree's git dir, resolved against `<root>` when relative.
+pub(crate) fn resolve_git_dir(root: &Path) -> PathBuf {
+    let dot_git = root.join(".git");
+    if dot_git.is_dir() {
+        return dot_git;
+    }
+    if let Ok(content) = std::fs::read_to_string(&dot_git) {
+        for line in content.lines() {
+            if let Some(path) = line.trim().strip_prefix("gitdir:") {
+                let path = PathBuf::from(path.trim());
+                if path.is_absolute() {
+                    return path;
+                }
+                return root.join(path);
+            }
+        }
+    }
+    dot_git
+}
+
+/// Resolve the shared common hooks directory for a repository root via
+/// `git rev-parse --git-common-dir` (relative output is resolved against
+/// the root), falling back to the per-worktree git dir when git cannot
+/// answer (e.g. a bare `.git` placeholder with no real repository yet).
+pub(crate) fn common_hooks_dir(root: &Path) -> Result<PathBuf> {
+    let output = crate::git::git_command()
+        .args(["rev-parse", "--git-common-dir"])
+        .current_dir(root)
+        .output();
+    if let Ok(output) = output {
+        if output.status.success() {
+            let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !raw.is_empty() {
+                let base = PathBuf::from(&raw);
+                let common = if base.is_absolute() {
+                    base
+                } else {
+                    root.join(base)
+                };
+                return Ok(common.join("hooks"));
+            }
+        }
+    }
+    Ok(resolve_git_dir(root).join("hooks"))
 }
 
 /// Prompt the user for confirmation. Returns true if --yes or user types y/Y.
@@ -177,5 +226,44 @@ mod tests {
         let key = "a".repeat(500);
         let result = git_config_get(&key, "--global");
         assert!(result.is_none());
+    }
+
+    // ── resolve_git_dir ───────────────────────────────────────────────────
+
+    #[test]
+    fn resolve_git_dir_returns_dot_git_when_directory() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        assert_eq!(resolve_git_dir(dir.path()), dir.path().join(".git"));
+    }
+
+    #[test]
+    fn resolve_git_dir_parses_absolute_gitdir_file() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("elsewhere").join("wt.git");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(
+            dir.path().join(".git"),
+            format!("gitdir: {}\n", target.display()),
+        )
+        .unwrap();
+        assert_eq!(resolve_git_dir(dir.path()), target);
+    }
+
+    #[test]
+    fn resolve_git_dir_resolves_relative_gitdir_against_root() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".git"), "gitdir: ../common/wt.git\n").unwrap();
+        assert_eq!(
+            resolve_git_dir(dir.path()),
+            dir.path().join("../common/wt.git")
+        );
+    }
+
+    #[test]
+    fn resolve_git_dir_falls_back_to_dot_git_without_gitdir_line() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".git"), "garbage\n").unwrap();
+        assert_eq!(resolve_git_dir(dir.path()), dir.path().join(".git"));
     }
 }

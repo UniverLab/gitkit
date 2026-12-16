@@ -45,6 +45,15 @@ removes the backups.
 The lock is per-repository, local only, and never committed or pushed —
 it lives entirely under `.git/`.
 
+### Linked worktrees
+
+In a linked worktree (where `.git` is a file pointing at the worktree's
+own git dir), the lock is per-worktree: locking inside the worktree
+writes that worktree's own lock file, so it blocks only that worktree —
+the main checkout and other worktrees keep committing, and vice versa.
+The hooks themselves are installed once into the shared hooks directory,
+and each checkout's hooks read that checkout's own lock file.
+
 ## Axes: what the lock covers
 
 The lock has four independent axes, each controlled separately:
