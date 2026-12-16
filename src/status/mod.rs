@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::hooks::HookHealth;
 use crate::utils::{find_repo_root, git_config_get};
 
+mod json;
 mod signing;
 
 #[derive(Args, Default)]
@@ -26,9 +27,32 @@ pub struct StatusArgs {
     /// Discover repositories with gitkit hooks under DIR and register them
     #[arg(long, value_name = "DIR")]
     pub scan: Option<PathBuf>,
+    /// Emit machine-readable JSON on stdout instead of the human report.
+    /// Stdout carries exactly one JSON object: no banners, no status lines,
+    /// no update notices. With `--strict`, the JSON is still printed first
+    /// and the process then exits 1 when a hook is dormant.
+    #[arg(long)]
+    pub json: bool,
 }
 
 pub fn run(args: StatusArgs) -> Result<()> {
+    if args.json {
+        // --scan is a registry-maintenance command with human-readable
+        // output and no JSON rendering (out of scope), so --json ignores it
+        // rather than corrupting stdout.
+        if args.global {
+            let value = json::global_value(args.prune)?;
+            println!("{value}");
+            return Ok(());
+        }
+        let (value, dormant_found) = json::repo_value(args.repair)?;
+        println!("{value}");
+        if args.strict && dormant_found {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     if let Some(dir) = &args.scan {
         run_scan(dir)?;
         if !args.global {

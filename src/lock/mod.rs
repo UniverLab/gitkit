@@ -210,6 +210,27 @@ fn status(json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Reads `.git/gitkit.lock` under `root` and returns the exact
+/// `lock status --json` payload as a value, so `status --json` reuses the
+/// single lock-reading implementation instead of duplicating `gitkit.lock`
+/// parsing. Keys, types, and expiry semantics are `status_json`'s contract
+/// (`docs/lock.md`); a missing, unreadable, or malformed file yields the
+/// same inactive payload `lock status --json` emits.
+pub(crate) fn read_lock_json_value(root: &Path) -> serde_json::Value {
+    let path = lock_file_path(root);
+    let state = read_lock_state(&path).unwrap_or(LockState::None);
+    let now = format_rfc3339(unix_now());
+    let (payload, _) = status_json(&state, &now);
+    serde_json::from_str(&payload).unwrap_or(serde_json::json!({
+        "active": false,
+        "operations": [],
+        "locked_at": null,
+        "expires_at": null,
+        "reason": null,
+        "expired": false,
+    }))
+}
+
 /// Builds the `lock status --json` payload documented in `docs/lock.md`, and
 /// whether the lock is currently in force (used for the exit code). Kept
 /// separate from `status()` so the exact key set and values can be asserted
@@ -1489,6 +1510,60 @@ mod tests {
         let (json, active) = status_json(&LockState::None, "2026-01-01T00:00:00Z");
         assert!(!active);
         assert_exact_key_set(&json);
+    }
+
+    // ── read_lock_json_value() ───────────────────────────────────────────────
+    //
+    // The `status --json` reuse point: these pin the shared reader to the
+    // same payload `status_json` produces, so a drift between `lock status
+    // --json` and `status --json` fails here instead of in a consumer.
+
+    fn lock_root_with(content: Option<&str>) -> TempDir {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        if let Some(content) = content {
+            std::fs::write(dir.path().join(".git").join("gitkit.lock"), content).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn read_lock_json_value_absent_file_is_inactive() {
+        let dir = lock_root_with(None);
+        let value = read_lock_json_value(dir.path());
+        assert_eq!(value["active"], false);
+        assert!(value["operations"].as_array().unwrap().is_empty());
+        assert!(value["locked_at"].is_null());
+        assert!(value["expires_at"].is_null());
+        assert!(value["reason"].is_null());
+        assert_eq!(value["expired"], false);
+    }
+
+    #[test]
+    fn read_lock_json_value_malformed_file_is_inactive() {
+        let dir = lock_root_with(Some("not json at all{{{"));
+        let value = read_lock_json_value(dir.path());
+        assert_eq!(value["active"], false);
+        assert!(value["operations"].as_array().unwrap().is_empty());
+        assert_eq!(value["expired"], false);
+    }
+
+    #[test]
+    fn read_lock_json_value_present_lock_reports_active() {
+        let lf = LockFile {
+            locked_at: "2026-01-01T00:00:00Z".to_string(),
+            expires_at: None,
+            reason: "Agent session".to_string(),
+            operations: vec!["commit".to_string(), "push".to_string()],
+        };
+        let dir = lock_root_with(Some(&lf.to_json()));
+        let value = read_lock_json_value(dir.path());
+        assert_eq!(value["active"], true);
+        assert_eq!(value["operations"], serde_json::json!(["commit", "push"]));
+        assert_eq!(value["locked_at"], "2026-01-01T00:00:00Z");
+        assert!(value["expires_at"].is_null());
+        assert_eq!(value["reason"], "Agent session");
+        assert_eq!(value["expired"], false);
     }
 
     #[test]

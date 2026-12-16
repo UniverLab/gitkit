@@ -2931,3 +2931,255 @@ fn branch_naming_reinstall_over_older_marked_script_updates_it() {
         "reinstall must rewrite the outdated marked script to the current builtin"
     );
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// `status --json` / `status --global --json`
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Runs the built binary with an isolated HOME/GITKIT_HOME and returns
+/// success, stdout, and stderr separately — JSON tests must assert stdout
+/// parses on its own (a banner merged in from stderr would hide a leak).
+fn gitkit_json(
+    binary: &std::path::Path,
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    args: &[&str],
+) -> (bool, String, String) {
+    let out = Command::new(binary)
+        .env("GITKIT_NO_UPDATE_CHECK", "1")
+        .env("HOME", home)
+        .env("GITKIT_HOME", home.join(".gitkit"))
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("Failed to run gitkit");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn parse_stdout_json(stdout: &str) -> serde_json::Value {
+    serde_json::from_str(stdout)
+        .unwrap_or_else(|_| panic!("stdout must be exactly one JSON object, was: {stdout}"))
+}
+
+#[test]
+fn status_json_repo_reports_active_hook_lock_and_signing() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git").join("hooks")).unwrap();
+    let binary = gitkit_binary();
+
+    let (ok, _, _) = gitkit_json(
+        &binary,
+        dir.path(),
+        dir.path(),
+        &["hooks", "add", "--yes", "no-secrets"],
+    );
+    assert!(ok, "hooks add should succeed");
+
+    let key_path = dir.path().join("id_ed25519.pub");
+    std::fs::write(&key_path, "ssh-ed25519 AAAAfake user@host").unwrap();
+    std::fs::write(
+        dir.path().join(".gitconfig"),
+        format!(
+            "[gpg]\n\tformat = ssh\n[user]\n\tsigningkey = {}\n\
+             [commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = false\n",
+            key_path.display()
+        ),
+    )
+    .unwrap();
+
+    let (ok, stdout, stderr) = gitkit_json(&binary, dir.path(), dir.path(), &["status", "--json"]);
+    assert!(ok, "status --json should succeed: {stderr}");
+    assert!(
+        stderr.is_empty(),
+        "nothing may leak beside the JSON: {stderr}"
+    );
+    let value = parse_stdout_json(&stdout);
+    assert_eq!(value["in_repo"], true);
+    assert_eq!(
+        value["repo_root"].as_str().unwrap(),
+        dir.path().to_string_lossy().as_ref()
+    );
+    let hooks = value["hooks"].as_array().unwrap();
+    assert_eq!(hooks.len(), 1);
+    assert_eq!(hooks[0]["hook"], "pre-commit");
+    assert_eq!(hooks[0]["part"], "no-secrets");
+    assert_eq!(hooks[0]["name"], "no-secrets");
+    assert_eq!(hooks[0]["health"], "active");
+    assert_eq!(value["lock"]["active"], false);
+    assert_eq!(value["signing"]["format"], "ssh");
+    assert_eq!(value["signing"]["key_exists"], true);
+    assert_eq!(value["signing"]["commit_gpgsign"], true);
+    assert_eq!(value["signing"]["tag_gpgsign"], false);
+}
+
+#[test]
+fn status_json_reports_active_lock() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git").join("hooks")).unwrap();
+    let binary = gitkit_binary();
+
+    let (ok, _, stderr) = gitkit_json(&binary, dir.path(), dir.path(), &["lock"]);
+    assert!(ok, "lock should succeed: {stderr}");
+
+    let (ok, stdout, _) = gitkit_json(&binary, dir.path(), dir.path(), &["status", "--json"]);
+    assert!(ok, "status --json should succeed");
+    let value = parse_stdout_json(&stdout);
+    assert_eq!(value["lock"]["active"], true);
+    assert!(value["lock"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|op| op == "commit"));
+    assert_eq!(value["lock"]["expired"], false);
+}
+
+#[test]
+fn status_json_outside_repo_reports_not_in_repo() {
+    let dir = TempDir::new().unwrap();
+    let binary = gitkit_binary();
+    let (ok, stdout, _) = gitkit_json(&binary, dir.path(), dir.path(), &["status", "--json"]);
+    assert!(ok, "status --json outside a repo should succeed");
+    let value = parse_stdout_json(&stdout);
+    assert_eq!(value["in_repo"], false);
+    assert!(value["repo_root"].is_null());
+    assert_eq!(value["hooks"].as_array().unwrap().len(), 0);
+    assert_eq!(value["lock"]["active"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn status_strict_json_prints_json_then_exits_1_on_dormant() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git").join("hooks")).unwrap();
+    let binary = gitkit_binary();
+
+    let (ok, _, _) = gitkit_json(
+        &binary,
+        dir.path(),
+        dir.path(),
+        &["hooks", "add", "--yes", "no-secrets"],
+    );
+    assert!(ok, "hooks add should succeed");
+    let hook = dir.path().join(".git").join("hooks").join("pre-commit");
+    let mut perms = std::fs::metadata(&hook).unwrap().permissions();
+    perms.set_mode(0o644);
+    std::fs::set_permissions(&hook, perms).unwrap();
+
+    let (ok, stdout, _) = gitkit_json(
+        &binary,
+        dir.path(),
+        dir.path(),
+        &["status", "--strict", "--json"],
+    );
+    assert!(!ok, "--strict --json must exit 1 while a hook is dormant");
+    let value = parse_stdout_json(&stdout);
+    assert_eq!(value["hooks"][0]["health"], "dormant");
+
+    let (ok, stdout, _) = gitkit_json(
+        &binary,
+        dir.path(),
+        dir.path(),
+        &["status", "--strict", "--json", "--repair"],
+    );
+    assert!(ok, "--repair should fix dormancy so --strict passes");
+    let value = parse_stdout_json(&stdout);
+    assert_eq!(value["hooks"][0]["health"], "active");
+}
+
+#[test]
+fn status_global_json_reports_healthy_dormant_absent_gone_and_prune() {
+    let home = TempDir::new().unwrap();
+    let binary = gitkit_binary();
+    let repo = |name: &str| {
+        let dir = home.path().join(name);
+        std::fs::create_dir_all(dir.join(".git").join("hooks")).unwrap();
+        dir
+    };
+    let healthy = repo("healthy");
+    let dormant = repo("dormant");
+    let absent = repo("absent");
+    let gone = repo("gone");
+
+    for dir in [&healthy, &dormant, &absent, &gone] {
+        let (ok, _, stderr) = gitkit_json(
+            &binary,
+            home.path(),
+            dir,
+            &["hooks", "add", "--yes", "no-secrets"],
+        );
+        assert!(
+            ok,
+            "hooks add should succeed in {}: {stderr}",
+            dir.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = dormant.join(".git").join("hooks").join("pre-commit");
+        let mut perms = std::fs::metadata(&hook).unwrap().permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&hook, perms).unwrap();
+    }
+    // Removing the whole hooks tree leaves the registered builtin with no
+    // file at all — the `absent` state (deleting only the dispatcher would
+    // orphan its part and read back `dormant` instead).
+    std::fs::remove_dir_all(absent.join(".git").join("hooks")).unwrap();
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    let (ok, stdout, _) = gitkit_json(
+        &binary,
+        home.path(),
+        home.path(),
+        &["status", "--global", "--json"],
+    );
+    assert!(ok, "status --global --json should succeed");
+    let value = parse_stdout_json(&stdout);
+    let repos = value["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 4);
+    let row = |path: &std::path::Path| {
+        repos
+            .iter()
+            .find(|row| row["path"].as_str() == Some(path.to_string_lossy().as_ref()))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row(&healthy)["healthy"], true);
+    assert_eq!(row(&healthy)["hooks"][0]["health"], "active");
+    #[cfg(unix)]
+    assert_eq!(row(&dormant)["hooks"][0]["health"], "dormant");
+    assert_eq!(row(&absent)["hooks"][0]["health"], "absent");
+    assert_eq!(row(&gone)["exists"], false);
+    assert!(row(&gone)["lock"].is_null());
+    assert_eq!(value["summary"]["total"], 4);
+    assert_eq!(value["summary"]["gone"], 1);
+    #[cfg(unix)]
+    assert_eq!(value["summary"]["dormant"], 1);
+    assert_eq!(value["summary"]["pruned"], 0);
+
+    let (ok, stdout, _) = gitkit_json(
+        &binary,
+        home.path(),
+        home.path(),
+        &["status", "--global", "--json", "--prune"],
+    );
+    assert!(ok, "prune should succeed");
+    let value = parse_stdout_json(&stdout);
+    assert_eq!(value["summary"]["pruned"], 1);
+
+    let (ok, stdout, _) = gitkit_json(
+        &binary,
+        home.path(),
+        home.path(),
+        &["status", "--global", "--json"],
+    );
+    assert!(ok, "second global run should succeed");
+    let value = parse_stdout_json(&stdout);
+    assert_eq!(value["summary"]["total"], 3);
+    assert_eq!(value["summary"]["gone"], 0);
+}

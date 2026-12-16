@@ -380,3 +380,48 @@ gitkit status --scan ~/Projects   # find repos with gitkit hooks under a directo
 `--scan` never runs implicitly and never defaults to `$HOME` — you always
 name the directory. It skips noisy directories (`node_modules`, `target`,
 `.cargo`, ...) and never follows symlinks out of the directory you gave it.
+
+## Machine-readable status
+
+`gitkit status --json` exposes the same state as machine-readable JSON on
+stdout for external tools (such as Mission Control), so they never have to
+parse human prose or read gitkit's internal files. Stdout carries exactly
+one JSON object and nothing else — no banners, no status lines, no update
+notice — and no network calls are made (`gh` is never spawned).
+
+```bash
+gitkit status --json
+```
+
+```json
+{"in_repo":true,"repo_root":"/home/you/myrepo","hooks":[{"hook":"pre-commit","part":null,"name":"no-secrets","health":"active"}],"lock":{"active":false,"operations":[],"locked_at":null,"expires_at":null,"reason":null,"expired":false},"signing":{"format":"ssh","signing_key":"/home/you/.ssh/id_ed25519.pub","key_exists":true,"commit_gpgsign":true,"tag_gpgsign":true,"allowed_signers_file":null}}
+```
+
+- `in_repo` / `repo_root` — whether the current directory is inside a
+  repository (`repo_root` is `null`, `hooks` is empty, and `lock` is the
+  inactive payload outside one).
+- `hooks` — one row per installed hook: dispatcher-composed hooks list each
+  part individually with `part` set, standalone hooks carry `part: null`.
+  `health` is `active`, `dormant`, `modified`, or `modified_dormant`.
+- `lock` — the exact `gitkit lock status --json` schema (see [Lock](lock.md));
+  reuses the same reader, so the two can never drift.
+- `signing` — `format`, `signing_key`, `key_exists`, `commit_gpgsign`,
+  `tag_gpgsign`, and `allowed_signers_file`, read from local git config and
+  disk only.
+
+`--repair` and `--strict` compose with `--json`: repair runs first so the
+emitted JSON reflects post-repair health, and `--strict --json` still prints
+the JSON first, then exits `1` when a hook is dormant (for CI).
+
+```bash
+gitkit status --global --json
+gitkit status --global --json --prune   # also drop registry entries for repos that no longer exist
+```
+
+The machine-wide payload has `repos` — one row per registry path with
+`path`, `exists`, `healthy`, `hooks` (`name`, `hook`, and `health`, which
+adds `absent` for a hook deleted by hand), and `lock` (the lock schema, or
+`null` for gone repos) — plus `summary` with `total`, `healthy`, `gone`,
+`dormant`, and `pruned` (`pruned` is `0` unless `--prune` removed gone
+entries). As with the human-readable form, a bare `--global --json` never
+modifies the registry.

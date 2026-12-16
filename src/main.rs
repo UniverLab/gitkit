@@ -90,7 +90,10 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     // The explicit command fetches and reports on its own, loudly — running
     // the silent background check too would only double the requests.
-    if !matches!(&cli.command, Some(Command::Update { .. })) {
+    // --json promises stdout carries exactly one JSON object, so the check's
+    // notice (a stdout println when an update exists) stays off there too.
+    let json_mode = std::env::args().any(|arg| arg == "--json");
+    if !matches!(&cli.command, Some(Command::Update { .. })) && !json_mode {
         autoupdate::check_for_update();
     }
     match cli.command {

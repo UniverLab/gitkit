@@ -22,6 +22,27 @@ Running `gitkit` with no command starts the interactive wizard.
 | `gitkit status --strict` | Exit non-zero if any hook is dormant (for CI) |
 | `gitkit status --global` | Machine-wide: every repo gitkit has touched, health read from disk |
 | `gitkit status --global --prune` | Also remove registry entries whose repo no longer exists |
+| `gitkit status --json` | Same status as machine-readable JSON on stdout (see below) |
+| `gitkit status --global --json` | Same machine-wide view as machine-readable JSON on stdout |
+
+With `--json`, stdout carries exactly one JSON object and nothing else — no
+banners, no status lines, no update notice — so another program can parse it
+directly. The repo payload has `in_repo`, `repo_root` (`null` outside a
+repo), `hooks` (one row per hook, or per dispatcher part with `part` set and
+`part: null` for standalone hooks; each row is `hook`, `part`, `name`,
+`health` where health is `active`, `dormant`, `modified`, or
+`modified_dormant`), `lock` (the exact `lock status --json` schema), and
+`signing` (`format`, `signing_key`, `key_exists`, `commit_gpgsign`,
+`tag_gpgsign`, `allowed_signers_file`, all read from local git config and
+disk — never `gh`, never the network). With `--repair`, dormant hooks are
+fixed first so the JSON reflects post-repair health. With `--strict`, the
+JSON is still printed first and the process then exits `1` when a hook is
+dormant. The `--global --json` payload has `repos` (one row per registry
+path: `path`, `exists`, `healthy`, `hooks` with `name`, `hook`, `health`
+where health adds `absent`, and `lock` which is `null` for gone repos) plus
+`summary` (`total`, `healthy`, `gone`, `dormant`, `pruned`; `pruned` is `0`
+unless `--prune` removed gone entries). A bare `--global` never modifies the
+registry; only `--prune` removes entries.
 | `gitkit status --scan <DIR>` | Discover repos with gitkit hooks under DIR and register them |
 | `gitkit clone <repo> [dir]` | Clone a repository and run the wizard |
 | `gitkit clone -b <branch> <repo>` | Clone a specific branch |
