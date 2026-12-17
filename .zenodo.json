@@ -1,0 +1,15 @@
+{
+  "upload_type": "software",
+  "title": "GitKit",
+  "description": "<p><strong>GitKit</strong> is a standalone command-line tool that configures git repositories: built-in hooks for commit messages, branch names and secrets, a lock that stops an agent from committing, SSH commit signing in one command, and presets for <code>.gitignore</code>, <code>.gitattributes</code> and git settings.</p><p>Dual-licensed MIT OR Apache-2.0.</p>",
+  "creators": [
+    { "name": "Martinez Bolivar, Jheison", "affiliation": "UniverLab", "orcid": "0009-0007-3668-102X" }
+  ],
+  "license": "apache-2.0",
+  "access_right": "open",
+  "keywords": ["git", "git hooks", "commit signing", "developer tools", "AI agents", "CLI", "Rust"],
+  "related_identifiers": [
+    { "identifier": "https://univerlab.org/gitkit/", "relation": "isDocumentedBy", "scheme": "url" }
+  ],
+  "language": "eng"
+}

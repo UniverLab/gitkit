@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use crate::hooks::HookHealth;
 use crate::utils::{find_repo_root, git_config_get};
 
+mod json;
+mod signing;
+
 #[derive(Args, Default)]
 pub struct StatusArgs {
     /// Set the executable bit on every dormant hook. Content is untouched —
@@ -24,9 +27,32 @@ pub struct StatusArgs {
     /// Discover repositories with gitkit hooks under DIR and register them
     #[arg(long, value_name = "DIR")]
     pub scan: Option<PathBuf>,
+    /// Emit machine-readable JSON on stdout instead of the human report.
+    /// Stdout carries exactly one JSON object: no banners, no status lines,
+    /// no update notices. With `--strict`, the JSON is still printed first
+    /// and the process then exits 1 when a hook is dormant.
+    #[arg(long)]
+    pub json: bool,
 }
 
 pub fn run(args: StatusArgs) -> Result<()> {
+    if args.json {
+        // --scan is a registry-maintenance command with human-readable
+        // output and no JSON rendering (out of scope), so --json ignores it
+        // rather than corrupting stdout.
+        if args.global {
+            let value = json::global_value(args.prune)?;
+            println!("{value}");
+            return Ok(());
+        }
+        let (value, dormant_found) = json::repo_value(args.repair)?;
+        println!("{value}");
+        if args.strict && dormant_found {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     if let Some(dir) = &args.scan {
         run_scan(dir)?;
         if !args.global {
@@ -146,6 +172,11 @@ fn run_global(prune: bool) -> Result<()> {
                 HookHealth::Modified => {
                     problems.push(format!("  ~ {name} ({hook_file}) — modified since install"));
                 }
+                HookHealth::Broken => {
+                    problems.push(format!(
+                        "  ✗ {name} ({hook_file}) — broken: gitkit-owned copy, not your hook (fix with `gitkit hooks remove 00-preexisting`)"
+                    ));
+                }
                 HookHealth::Active => {}
             }
         }
@@ -204,6 +235,8 @@ fn run_report(args: &StatusArgs) -> Result<bool> {
     }
 
     print_config("global")?;
+    println!();
+    signing::print_signing();
 
     Ok(dormant_found)
 }
@@ -304,6 +337,11 @@ fn print_hooks(repair: bool) -> Result<bool> {
                 let skip_note = if repair { " (repair skipped)" } else { "" };
                 println!("  ~ {hook_name}{skip_note} — modified: {first_cmd:?}");
             }
+            HookHealth::Broken => {
+                println!(
+                    "  ✗ {hook_name} — broken: gitkit-owned copy, not your hook (fix with `gitkit hooks remove 00-preexisting`)"
+                );
+            }
             HookHealth::Absent => {
                 // Unreachable in practice: we're iterating files that exist.
                 // Defensive only, in case the file vanished mid-scan.
@@ -354,6 +392,11 @@ fn print_dispatcher_parts(hooks_dir: &Path, hook_name: &str, repair: bool) -> Re
             }
             HookHealth::Modified => {
                 println!("  ~ {part_name} ({hook_name}) — modified since install");
+            }
+            HookHealth::Broken => {
+                println!(
+                    "  ✗ {part_name} ({hook_name}) — broken: gitkit-owned copy, not your hook (fix with `gitkit hooks remove 00-preexisting`)"
+                );
             }
             HookHealth::Absent => {}
         }

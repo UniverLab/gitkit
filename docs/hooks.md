@@ -1,6 +1,6 @@
 ---
 title: Hooks
-description: Built-in hooks (conventional commits, no-body messages, AI trailer rejection, secret detection, branch naming, invisible Unicode detection, user-defined message rules) and custom shell commands.
+description: Built-in hooks (conventional commits, push-range validation, no-body messages, AI trailer rejection, secret detection, branch naming, invisible Unicode detection, user-defined message rules) and custom shell commands.
 order: 4
 ---
 
@@ -13,6 +13,7 @@ Built-ins are embedded in the binary — no network required.
 | Name | Hook | Description |
 |---|---|---|
 | `conventional-commits` | `commit-msg` | Validates Conventional Commits format |
+| `conventional-commits-push` | `pre-push` | Validates Conventional Commits subjects across the pushed commit range |
 | `no-body` | `commit-msg` | Rejects a commit message that has a body |
 | `no-trailers` | `commit-msg` | Rejects commit messages carrying AI attribution trailers |
 | `message-rules` | `commit-msg` | Validates commit messages against user-defined regex rules in `.gitmessage-rules.json` |
@@ -34,6 +35,28 @@ line further down the message doesn't count) matches
 `revert`, and `<scope>` is optional. A breaking change can be marked with a
 `!` before the colon, with or without a scope: `feat!: drop the v1 endpoint`
 or `feat(api)!: drop the v1 endpoint`.
+
+### `conventional-commits-push`
+
+Validates the **subjects** of every commit in the pushed range, so commits
+created with `git commit --no-verify` — or by tools that never ran the local
+hooks — are still checked before they leave the repository. Git hands the
+`pre-push` hook one `<local_ref> <local_sha> <remote_ref> <remote_sha>` line
+per pushed ref on stdin: deleting a remote branch pushes nothing and always
+succeeds; pushing a brand-new branch (zero `remote_sha`) checks every commit
+not on any remote; otherwise only the `remote_sha..local_sha` range is
+checked. Each remaining subject must match
+`<type>(<scope>): <description>` with the same types as
+`conventional-commits`, including the `!` breaking-change form. Revert
+(`Revert "..."`), merge (`Merge ...`), `fixup!` and `squash!` subjects are
+auto-generated and exempt — but only skipped, so the rest of the range is
+still checked. A failing push lists each offending commit as `<short_sha>
+<subject>` with the expected format. Bodies and trailers are out of scope
+here — `no-body` and `no-trailers` stay `commit-msg` hooks.
+
+```bash
+gitkit hooks add conventional-commits-push
+```
 
 ### `no-body`
 
@@ -59,12 +82,17 @@ always accepted regardless of body.
 
 ### `no-trailers`
 
-Rejects a commit whose message contains a `Co-Authored-By:`, `Assisted-By:`
-or `AI-Assisted-By:` line naming a known AI vendor no-reply address (at
-minimum `noreply@anthropic.com`), a `Claude-Session:` line, or a "Generated
-with" line. Genuine human `Co-Authored-By:` trailers are left untouched — a
-rule in a prompt is advisory, this hook is not. The commit is refused with
-the offending line and its line number; it never rewrites your message.
+Rejects a commit whose message contains any of the attribution trailer keys
+`Co-Authored-By:`, `Signed-off-by:`, `Generated-with:`, `Assisted-By:`,
+`AI-Assisted-By:` or `Claude-Session:` (matched case-insensitively, with
+optional whitespace before the colon), or the phrase "Generated with". Every
+line of the message is scanned — including the subject line, so a trailer
+smuggled onto the subject after a semicolon is rejected too. Ordinary
+subjects carrying a colon or an email address without a trailer key are
+accepted. Revert (`Revert "..."`), merge (`Merge branch '...'`), `fixup!`
+and `squash!` commit messages are auto-generated, not hand-authored, and are
+always accepted. The commit is refused with the offending line and its line
+number; it never rewrites your message.
 
 ### `message-rules`
 
@@ -158,6 +186,23 @@ Revert (`Revert "..."`), merge (`Merge branch '...'`), `fixup!` and
 `squash!` commit messages are auto-generated and are always accepted
 regardless of rules.
 
+### `branch-naming`
+
+Validates that the current branch name matches
+`main|master|develop|release/*|hotfix/*|feat/*|feature/*|fix/*|chore/*|canopy/*`.
+The `canopy/*` prefix covers branches created by Canopy sandbox runs, so
+commits inside a sandbox are not refused for their branch name.
+
+Override the pattern per repository with `git config gitkit.branchPattern`:
+
+```bash
+git config gitkit.branchPattern '^(main|release/.+|PROJ-[0-9]+/.+)$'
+```
+
+When set and non-empty, the hook validates the branch name against that
+extended regex instead of the default, and prints the override as the
+expected pattern when the branch is refused.
+
 ### `no-invisibles`
 
 Rejects a commit that **adds** a line containing an invisible Unicode
@@ -223,10 +268,24 @@ gitkit hooks add pre-push "cargo test"
 gitkit hooks list            # list installed hooks
 gitkit hooks show <hook>     # print hook content
 gitkit hooks remove <hook>   # remove an installed hook
+gitkit hooks remove 00-preexisting   # drop a broken gitkit-owned copy (below)
 ```
 
 The `gitkit` wizard also shows installed hooks, pre-selects them and
 allows removal interactively.
+
+Installing while a lock is active is safe: if `.git/hooks/<hook>` is
+gitkit's own lock hook, gitkit leaves it in place instead of adopting it
+as `00-preexisting`. Your real hook (from `<hook>.gitkit-orig`) is moved
+into `gitkit.d/<hook>/00-preexisting`, and the dispatcher is staged where
+the lock chains to — so the lock keeps running your hook, and `gitkit
+unlock` later restores a working hook.
+
+Installing over a hook that an older gitkit installed updates it in place:
+a hook gitkit recognizes as its own (by marker or by its known script
+text, including scripts from before markers existed) is replaced with the
+current built-in, never kept as `00-preexisting`. Only a hook gitkit does
+not recognize is preserved as `00-preexisting` and keeps running first.
 
 ## Hook health
 
@@ -256,6 +315,14 @@ Hooks:
   (a hand-edited built-in, or a custom command installed with
   `gitkit hooks add <hook> "<command>"`). Not an error — gitkit never
   touches it.
+- **broken** — a `00-preexisting` part that is itself a gitkit-owned file
+  (for example an adopted lock hook from before gitkit learned to tell its
+  own hooks apart from yours). Running it would re-enter the hook chain, so
+  the dispatcher and lock hooks carry a depth guard that stops the cycle
+  with `gitkit: hook recursion detected` instead of fork-bombing. Both
+  `gitkit status` and `gitkit hooks list` flag it and point at
+  `gitkit hooks remove 00-preexisting`, which removes gitkit-owned copies
+  only — a genuine hand-written `00-preexisting` hook is refused and kept.
 
 A hook with no file at all simply doesn't appear in the list.
 
@@ -313,3 +380,48 @@ gitkit status --scan ~/Projects   # find repos with gitkit hooks under a directo
 `--scan` never runs implicitly and never defaults to `$HOME` — you always
 name the directory. It skips noisy directories (`node_modules`, `target`,
 `.cargo`, ...) and never follows symlinks out of the directory you gave it.
+
+## Machine-readable status
+
+`gitkit status --json` exposes the same state as machine-readable JSON on
+stdout for external tools (such as Mission Control), so they never have to
+parse human prose or read gitkit's internal files. Stdout carries exactly
+one JSON object and nothing else — no banners, no status lines, no update
+notice — and no network calls are made (`gh` is never spawned).
+
+```bash
+gitkit status --json
+```
+
+```json
+{"in_repo":true,"repo_root":"/home/you/myrepo","hooks":[{"hook":"pre-commit","part":null,"name":"no-secrets","health":"active"}],"lock":{"active":false,"operations":[],"locked_at":null,"expires_at":null,"reason":null,"expired":false},"signing":{"format":"ssh","signing_key":"/home/you/.ssh/id_ed25519.pub","key_exists":true,"commit_gpgsign":true,"tag_gpgsign":true,"allowed_signers_file":null}}
+```
+
+- `in_repo` / `repo_root` — whether the current directory is inside a
+  repository (`repo_root` is `null`, `hooks` is empty, and `lock` is the
+  inactive payload outside one).
+- `hooks` — one row per installed hook: dispatcher-composed hooks list each
+  part individually with `part` set, standalone hooks carry `part: null`.
+  `health` is `active`, `dormant`, `modified`, or `modified_dormant`.
+- `lock` — the exact `gitkit lock status --json` schema (see [Lock](lock.md));
+  reuses the same reader, so the two can never drift.
+- `signing` — `format`, `signing_key`, `key_exists`, `commit_gpgsign`,
+  `tag_gpgsign`, and `allowed_signers_file`, read from local git config and
+  disk only.
+
+`--repair` and `--strict` compose with `--json`: repair runs first so the
+emitted JSON reflects post-repair health, and `--strict --json` still prints
+the JSON first, then exits `1` when a hook is dormant (for CI).
+
+```bash
+gitkit status --global --json
+gitkit status --global --json --prune   # also drop registry entries for repos that no longer exist
+```
+
+The machine-wide payload has `repos` — one row per registry path with
+`path`, `exists`, `healthy`, `hooks` (`name`, `hook`, and `health`, which
+adds `absent` for a hook deleted by hand), and `lock` (the lock schema, or
+`null` for gone repos) — plus `summary` with `total`, `healthy`, `gone`,
+`dormant`, and `pruned` (`pruned` is `0` unless `--prune` removed gone
+entries). As with the human-readable form, a bare `--global --json` never
+modifies the registry.

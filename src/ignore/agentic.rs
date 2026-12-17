@@ -689,10 +689,9 @@ mod check_ignore_tests {
     use super::super::agent_registry::{parse_merged, snapshot_platforms};
     use super::*;
     use std::collections::BTreeSet;
-    use std::process::Command;
 
     fn is_ignored(repo: &std::path::Path, path: &str) -> bool {
-        let output = Command::new("git")
+        let output = crate::git::git_command()
             .args(["check-ignore", "--no-index", "--", path])
             .current_dir(repo)
             .output()
@@ -726,7 +725,7 @@ mod check_ignore_tests {
         let content = render(&platforms);
         let dir = tempfile::TempDir::new().unwrap();
         let repo = dir.path();
-        assert!(Command::new("git")
+        assert!(crate::git::git_command()
             .args(["init", "-q"])
             .current_dir(repo)
             .status()

@@ -22,7 +22,29 @@ Running `gitkit` with no command starts the interactive wizard.
 | `gitkit status --strict` | Exit non-zero if any hook is dormant (for CI) |
 | `gitkit status --global` | Machine-wide: every repo gitkit has touched, health read from disk |
 | `gitkit status --global --prune` | Also remove registry entries whose repo no longer exists |
+| `gitkit status --json` | Same status as machine-readable JSON on stdout (see below) |
+| `gitkit status --global --json` | Same machine-wide view as machine-readable JSON on stdout |
 | `gitkit status --scan <DIR>` | Discover repos with gitkit hooks under DIR and register them |
+
+With `--json`, stdout carries exactly one JSON object and nothing else — no
+banners, no status lines, no update notice — so another program can parse it
+directly. The repo payload has `in_repo`, `repo_root` (`null` outside a
+repo), `hooks` (one row per hook, or per dispatcher part with `part` set and
+`part: null` for standalone hooks; each row is `hook`, `part`, `name`,
+`health` where health is `active`, `dormant`, `modified`, or
+`modified_dormant`), `lock` (the exact `lock status --json` schema), and
+`signing` (`format`, `signing_key`, `key_exists`, `commit_gpgsign`,
+`tag_gpgsign`, `allowed_signers_file`, all read from local git config and
+disk — never `gh`, never the network). With `--repair`, dormant hooks are
+fixed first so the JSON reflects post-repair health. With `--strict`, the
+JSON is still printed first and the process then exits `1` when a hook is
+dormant. The `--global --json` payload has `repos` (one row per registry
+path: `path`, `exists`, `healthy`, `hooks` with `name`, `hook`, `health`
+where health adds `absent`, and `lock` which is `null` for gone repos) plus
+`summary` (`total`, `healthy`, `gone`, `dormant`, `pruned`; `pruned` is `0`
+unless `--prune` removed gone entries). A bare `--global` never modifies the
+registry; only `--prune` removes entries. Combined with `--scan`,
+`--json` ignores the scan and emits the repo JSON payload instead.
 | `gitkit clone <repo> [dir]` | Clone a repository and run the wizard |
 | `gitkit clone -b <branch> <repo>` | Clone a specific branch |
 
@@ -36,6 +58,10 @@ Running `gitkit` with no command starts the interactive wizard.
 | `gitkit hooks list --available` | Show all built-in hooks with descriptions |
 | `gitkit hooks remove <hook>` | Remove an installed hook |
 | `gitkit hooks show <hook>` | Print hook content |
+
+Built-ins include `conventional-commits` (`commit-msg`) and
+`conventional-commits-push` (`pre-push`), which validates Conventional
+Commits subjects across the pushed range — see [Hooks](hooks.md).
 
 ## Lock
 
@@ -92,6 +118,14 @@ removed — see [Installation](installation.md#uninstall) for how to remove it.
 Scope: `--global` (all repos) or `--local` (current repo). Default is
 `--local` inside a repo, `--global` otherwise.
 
+## Signing
+
+| Command | Description |
+|---|---|
+| `gitkit sign setup` | Set up SSH commit signing and verify it — see [Signing](signing.md) |
+| `gitkit sign setup --dry-run` | Print planned signing actions without changing anything |
+| `gitkit sign setup --no-upload` | Set up signing without uploading the key to GitHub |
+
 ## Builds
 
 | Command | Description |
@@ -118,8 +152,14 @@ response — after one stderr line naming the cause.
 **No**, so gitkit never rewrites itself behind your back. Drafts, prereleases
 and non-semver tags are skipped, the downloaded asset is SHA256-verified
 against the release's `SHA256SUMS.txt` when one ships, and the binary is
-swapped atomically (same-directory temporary file plus rename). A cargo-managed
-install is left alone — the command prints
+swapped atomically (same-directory temporary file plus rename; on Windows the
+running `.exe` is moved aside to `<exe>.old` first, since a running executable
+cannot be replaced in place). Windows x86_64 self-updates from the published
+`.zip` asset (`gitkit-vX.Y.Z-x86_64-pc-windows-msvc.zip`); other platforms use
+`.tar.gz`. On a platform with no published asset the command prints a notice
+that self-update is unavailable there (naming the platform and pointing at
+GitHub Releases or `cargo install --force gitkit`) and changes nothing.
+A cargo-managed install is left alone — the command prints
 `installed with cargo — run: cargo install --force gitkit`. Requests honour
 `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (upper and lower case), the same way
 the other UniverLab tools do, and version lines print no `v` prefix

@@ -27,7 +27,7 @@ or modify which operations are locked without removing the existing lock.
 
 ## How it works
 
-`gitkit lock` writes a small JSON state file at `.git/gitkit.lock` and
+`gitkit lock` writes a small JSON state file at `<git-dir>/gitkit.lock` (`.git/gitkit.lock` in a normal checkout) and
 installs hooks that read it. The hooks are pure POSIX `sh` — no dependency
 on the `gitkit` binary — so they stay fast on every commit and push. A
 missing, empty, or malformed lock file is always treated as unlocked: a
@@ -42,8 +42,17 @@ If you already had a `pre-commit` or `pre-push` hook, it is backed up to
 still runs after the lock check passes. `gitkit unlock` restores them and
 removes the backups.
 
-The lock is per-repository, local only, and never committed or pushed —
-it lives entirely under `.git/`.
+The lock is local only, and never committed or pushed —
+it lives entirely under `.git/` (or that checkout's own git dir inside a linked worktree; see below).
+
+### Linked worktrees
+
+In a linked worktree (where `.git` is a file pointing at the worktree's
+own git dir), the lock is per-worktree: locking inside the worktree
+writes that worktree's own lock file, so it blocks only that worktree —
+the main checkout and other worktrees keep committing, and vice versa.
+The hooks themselves are installed once into the shared hooks directory,
+and each checkout's hooks read that checkout's own lock file.
 
 ## Axes: what the lock covers
 
@@ -74,15 +83,29 @@ Like commit and push, rebase blocking can be bypassed with
 ### Reference protection (`--refs`)
 
 `gitkit lock --refs` installs a `reference-transaction` hook that rejects
-updates to `HEAD` and `refs/heads/*` while allowing `refs/remotes/*` so
-`git fetch` keeps working. This is the **only** lock axis that cannot be
+updates to `HEAD`, `refs/heads/*`, and `refs/tags/*` while allowing
+`refs/remotes/*`, `refs/notes/*`, and `refs/stash` so `git fetch` keeps
+working. This is the **only** lock axis that cannot be
 bypassed with `--no-verify`, because git does not apply `--no-verify` to
 the `reference-transaction` hook.
+
+Enforcement happens on the `prepared` phase of the transaction: the hook
+reads every `prepared` stdin line and rejects the whole transaction when
+any line names a protected ref. A `git reset --hard`, for example, opens
+its transaction with an `ORIG_HEAD` line before the blocked `HEAD` line,
+so checking only the first line would miss it. The `committed`/`aborted`
+phases only report the outcome and are never blocked.
+
+If you already had a `reference-transaction` hook, it is backed up to
+`reference-transaction.gitkit-orig` and chained to — it still runs when a
+transaction is allowed, receiving the same stdin lines on every phase
+(`prepared`, `committed`, and `aborted`). `gitkit unlock` restores it.
 
 **Trade-off**: this is the strongest lock gitkit offers, but it is also
 the most intrusive. A `reference-transaction` hook that rejects too
 broadly can make a repository feel broken in ways that are hard to
-attribute. gitkit rejects narrowly (only `HEAD` and `refs/heads/*`),
+attribute. gitkit rejects narrowly (only `HEAD`, `refs/heads/*`, and
+`refs/tags/*`),
 but you should still be aware that enabling `--refs` changes the
 behaviour of ordinary git commands like `git commit` (which updates
 `HEAD`) and `git switch -c` (which creates a new `refs/heads/*` ref).
@@ -149,11 +172,12 @@ expired or malformed one), non-zero when one is active. The JSON is still
 written to stdout in both cases.
 
 `gitkit lock status --json` works from any directory inside the repository,
-the same as the human-readable form.
+the same as the human-readable form. Inside a linked worktree both forms
+report that worktree's lock only.
 
 ## File format: `.git/gitkit.lock`
 
-The lock state lives at `.git/gitkit.lock` as a single line of JSON. A
+The lock state lives at `.git/gitkit.lock` (the checkout's own git dir inside a linked worktree) as a single line of JSON. A
 consumer may read this file directly instead of shelling out to
 `gitkit lock status --json` — both read the same file, and the schema
 below is the supported contract for either path.
@@ -178,7 +202,7 @@ Notes for a direct reader:
 - Treat an unparseable file the same as a missing one: unlocked. gitkit's
   own hooks and `status` do the same, so a corrupt file never blocks
   anything on either side.
-- This file is local only, lives entirely under `.git/`, and is never
+- This file is local only, lives entirely under `.git/` (or the worktree's git dir), and is never
   committed or pushed.
 
 ## Limitations: `--no-verify` bypass

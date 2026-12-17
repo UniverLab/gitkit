@@ -1,9 +1,9 @@
 [package]
 name = "gitkit"
-version = "0.7.0"
+version = "1.0.0"
 edition = "2021"
 description = "Standalone CLI for configuring git repos — hooks, .gitignore, and .gitattributes"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/UniverLab/gitkit"
 homepage = "https://univerlab.org/gitkit"
 keywords = ["git", "hooks", "cli", "gitignore", "gitattributes"]
@@ -20,6 +20,7 @@ flate2 = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tar = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 toml = "0.8"
 regex = "1"
 ureq = "2"

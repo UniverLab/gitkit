@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use GitKit, please cite it as below."
+title: GitKit
+type: software
+version: 1.0.0
+abstract: >-
+  GitKit is a standalone command-line tool that configures git repositories:
+  built-in hooks for commit messages, branch names and secrets, a lock that
+  stops an agent from committing, SSH commit signing in one command, and
+  presets for .gitignore, .gitattributes and git settings.
+license:
+  - MIT
+  - Apache-2.0
+repository-code: https://github.com/UniverLab/gitkit
+url: https://univerlab.org/gitkit/
+authors:
+  - family-names: Martinez Bolivar
+    given-names: Jheison
+    affiliation: UniverLab
+    orcid: https://orcid.org/0009-0007-3668-102X
+keywords:
+  - git
+  - git-hooks
+  - commit-signing
+  - developer-tools
+  - cli

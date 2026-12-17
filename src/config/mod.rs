@@ -108,7 +108,7 @@ fn show_scope_config(scope: &str) {
 }
 
 fn git_config_get(key: &str, scope: &str) -> Option<String> {
-    let output = Command::new("git")
+    let output = crate::git::git_command()
         .args(["config", scope, "--get", key])
         .output()
         .ok()?;
@@ -297,7 +297,7 @@ fn apply_configs(configs: GitConfigs, dry_run: bool, scope: ConfigScope) -> Resu
 
 fn git_config_set(key: &str, value: &str, scope: ConfigScope) -> Result<()> {
     let flag = scope_flag(scope);
-    let status = Command::new("git")
+    let status = crate::git::git_command()
         .args(["config", flag, key, value])
         .status()
         .with_context(|| format!("Failed to run git config for '{key}'"))?;
@@ -307,7 +307,7 @@ fn git_config_set(key: &str, value: &str, scope: ConfigScope) -> Result<()> {
 
 pub(crate) fn remove_config_key(key: &str, scope: ConfigScope) -> Result<()> {
     let flag = scope_flag(scope);
-    let status = Command::new("git")
+    let status = crate::git::git_command()
         .args(["config", flag, "--unset", key])
         .status()
         .with_context(|| format!("Failed to unset git config for '{key}'"))?;
@@ -715,7 +715,7 @@ mod tests {
             std::env::set_var("GITKIT_HOME", gitkit_home.path());
         }
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -745,7 +745,7 @@ mod tests {
             std::env::set_var("GITKIT_HOME", gitkit_home.path());
         }
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -777,7 +777,7 @@ mod tests {
             std::env::set_var("GITKIT_HOME", gitkit_home.path());
         }
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -809,7 +809,7 @@ mod tests {
     #[test]
     fn git_config_set_local_in_temp_repo() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn remove_config_key_existing() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -859,7 +859,7 @@ mod tests {
     #[test]
     fn remove_config_key_nonexistent_errors() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -895,7 +895,7 @@ mod tests {
     #[test]
     fn apply_single_config_known_key_sets_value() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -913,7 +913,7 @@ mod tests {
     #[test]
     fn apply_single_config_all_non_pager_keys() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -959,7 +959,7 @@ mod tests {
             std::env::set_var("GITKIT_HOME", gitkit_home.path());
         }
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1040,7 +1040,7 @@ mod tests {
     #[test]
     fn run_dispatch_apply_defaults_non_dry_run() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1066,7 +1066,7 @@ mod tests {
     #[test]
     fn run_dispatch_apply_advanced_non_dry_run() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()

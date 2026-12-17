@@ -12,6 +12,7 @@ mod ignore;
 mod init;
 mod lock;
 mod registry;
+mod sign;
 mod status;
 mod uninstall;
 mod utils;
@@ -60,6 +61,11 @@ enum Command {
         #[command(subcommand)]
         action: builds::BuildCommand,
     },
+    /// Set up SSH commit signing
+    Sign {
+        #[command(subcommand)]
+        action: sign::SignCommand,
+    },
     /// Block commits and/or pushes for the duration of an agent session
     Lock(lock::LockArgs),
     /// Remove an active commit/push lock
@@ -84,7 +90,10 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     // The explicit command fetches and reports on its own, loudly — running
     // the silent background check too would only double the requests.
-    if !matches!(&cli.command, Some(Command::Update { .. })) {
+    // --json promises stdout carries exactly one JSON object, so the check's
+    // notice (a stdout println when an update exists) stays off there too.
+    let json_mode = std::env::args().any(|arg| arg == "--json");
+    if !matches!(&cli.command, Some(Command::Update { .. })) && !json_mode {
         autoupdate::check_for_update();
     }
     match cli.command {
@@ -96,6 +105,7 @@ fn main() -> Result<()> {
         Some(Command::Attributes { action }) => attributes::run(action),
         Some(Command::Config { action }) => config::run(action),
         Some(Command::Build { action }) => builds::run(action),
+        Some(Command::Sign { action }) => sign::run(action),
         Some(Command::Lock(args)) => lock::run(args),
         Some(Command::Unlock) => lock::unlock(),
         Some(Command::Uninstall(args)) => uninstall::run(args),

@@ -58,9 +58,17 @@ response — printing one stderr line that names the cause.
 
 `gitkit update` fetches the latest **stable** release (drafts and
 prereleases are ignored), downloads the asset for your platform — for example
-`gitkit-v0.6.0-x86_64-unknown-linux-musl.tar.gz` — verifies its SHA256 against
+`gitkit-v0.6.0-x86_64-unknown-linux-musl.tar.gz` on Linux, or
+`gitkit-v0.6.0-x86_64-pc-windows-msvc.zip` on Windows x86_64 (the `.zip`
+carries `gitkit.exe`) — verifies its SHA256 against
 the release's `SHA256SUMS.txt` when the release ships one, and replaces the
-running binary atomically with a same-directory temporary file plus a rename.
+running binary atomically with a same-directory temporary file plus a rename
+(on Windows the running `.exe` is moved aside to `<exe>.old` first, since a
+running executable cannot be replaced in place; stale `<exe>.old` backups are
+cleaned up on the next update).
+On a platform with no published asset the command prints a notice that
+self-update is unavailable there and changes nothing — download the binary
+from GitHub Releases or run `cargo install --force gitkit` instead.
 The background check below prints at most a one-line notice so it can never
 interrupt your work.
 `GITKIT_NO_UPDATE_CHECK`

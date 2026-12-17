@@ -6,7 +6,7 @@
   <a href="https://github.com/UniverLab/gitkit/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/UniverLab/gitkit/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI"/></a>
   <a href="https://crates.io/crates/gitkit"><img src="https://img.shields.io/crates/v/gitkit?style=for-the-badge&logo=rust&logoColor=white" alt="Crates.io"/></a>
   <img src="https://img.shields.io/badge/Status-Active-27AE60?style=for-the-badge" alt="Status"/>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2E8B57?style=for-the-badge" alt="License"/></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-2E8B57?style=for-the-badge" alt="License"/></a>
 </p>
 
 <p align="center">
@@ -239,10 +239,18 @@ gitkit update [--check] [--yes]
 - Fetches the latest **stable** GitHub release — drafts, prereleases and
   non-semver tags are ignored — and compares it to the running version.
 - Downloads the release asset for the current target triple (for example
-  `gitkit-v0.6.0-x86_64-unknown-linux-musl.tar.gz`) and verifies its SHA256
-  against the release's `SHA256SUMS.txt` whenever one ships.
+  `gitkit-v0.6.0-x86_64-unknown-linux-musl.tar.gz` on Linux, or
+  `gitkit-v0.6.0-x86_64-pc-windows-msvc.zip` on Windows x86_64, which carries
+  `gitkit.exe`) and verifies its SHA256 against the release's `SHA256SUMS.txt`
+  whenever one ships.
 - Swaps the binary atomically — a temporary file in the same directory, then a
-  rename — so the replacement either happens completely or not at all.
+  rename — so the replacement either happens completely or not at all (on
+  Windows the running `.exe` is moved aside to `<exe>.old` first, since a
+  running executable cannot be replaced in place; stale `<exe>.old` backups are
+  cleaned up on the next update).
+- On a platform with no published asset, prints a notice that self-update is
+  unavailable there and changes nothing — download the binary from GitHub
+  Releases or run `cargo install --force gitkit` instead — without asking.
 - Refuses to touch a cargo-managed install: it prints
   `installed with cargo — run: cargo install --force gitkit` instead of
   downloading anything.
@@ -335,6 +343,13 @@ Save and reuse configurations across projects.
 | `gitkit build apply <name>` | Apply a saved build |
 | `gitkit build delete <name>` | Delete a saved build |
 
+### Signing
+
+| Command | Description |
+|---|---|
+| `gitkit sign setup` | Set up SSH commit signing and verify it |
+| `gitkit sign setup --dry-run` | Print planned signing actions without changing anything |
+
 **Example:**
 
 ```bash
@@ -357,7 +372,8 @@ Run `gitkit hooks list --available` to see these without leaving the terminal.
 | Name | Hook | Description |
 |---|---|---|
 | `conventional-commits` | `commit-msg` | Validates Conventional Commits format |
-| `no-trailers` | `commit-msg` | Rejects commit messages carrying AI attribution trailers |
+| `conventional-commits-push` | `pre-push` | Validates Conventional Commits subjects across the pushed commit range |
+| `no-trailers` | `commit-msg` | Rejects commit messages carrying attribution trailers |
 | `no-secrets` | `pre-commit` | Detects common secret patterns in staged changes |
 | `branch-naming` | `pre-commit` | Validates branch name matches convention |
 
@@ -377,7 +393,7 @@ Built-ins are embedded in the binary — no network required.
 
 ## License
 
-MIT
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Releases up to 0.7.0 were published under MIT only.
 
 ---
 

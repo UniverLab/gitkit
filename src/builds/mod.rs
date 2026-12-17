@@ -1078,7 +1078,7 @@ description = ""
     #[test]
     fn capture_current_config_in_bare_repo() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1102,7 +1102,7 @@ description = ""
     #[test]
     fn capture_current_config_with_gitignore() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1123,7 +1123,7 @@ description = ""
     #[test]
     fn capture_current_config_with_gitattributes() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1147,7 +1147,7 @@ description = ""
     #[test]
     fn capture_current_config_with_builtin_hook() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1174,7 +1174,7 @@ description = ""
     #[test]
     fn capture_current_config_with_custom_hook() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1203,7 +1203,7 @@ description = ""
     #[test]
     fn capture_current_config_skips_bak_and_sample_files() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1228,7 +1228,7 @@ description = ""
     #[test]
     fn capture_current_config_no_gitignore_file() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1248,7 +1248,7 @@ description = ""
     #[test]
     fn capture_current_config_no_gitattributes_file() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1268,7 +1268,7 @@ description = ""
     #[test]
     fn capture_current_config_description_none_uses_empty() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1287,7 +1287,7 @@ description = ""
     #[test]
     fn capture_current_config_with_both_gitignore_and_gitattributes() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1415,7 +1415,7 @@ description = ""
     #[test]
     fn save_and_load_build_roundtrip() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1439,7 +1439,7 @@ description = ""
     #[test]
     fn save_duplicate_name_errors() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1469,7 +1469,7 @@ description = ""
     #[test]
     fn save_duplicate_leaves_existing_file_byte_identical() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1495,7 +1495,7 @@ description = ""
     #[test]
     fn save_overwrite_replaces_build_content() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1519,7 +1519,7 @@ description = ""
     #[test]
     fn delete_existing_build_succeeds() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1578,7 +1578,7 @@ description = ""
     #[test]
     fn list_with_saved_builds() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1600,7 +1600,7 @@ description = ""
     #[test]
     fn apply_build_with_builtin_hooks() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1634,7 +1634,7 @@ description = ""
     #[test]
     fn apply_build_with_two_builtins_on_one_hook_installs_both_as_parts() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1666,7 +1666,7 @@ description = ""
     #[test]
     fn capture_current_config_captures_every_composed_builtin_on_one_hook() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1691,7 +1691,7 @@ description = ""
     #[test]
     fn apply_build_with_custom_hooks() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1727,7 +1727,7 @@ description = ""
     #[test]
     fn apply_build_with_gitignore_templates() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1759,7 +1759,7 @@ description = ""
     #[test]
     fn apply_build_with_gitattributes_presets() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1791,7 +1791,7 @@ description = ""
     #[test]
     fn apply_build_full_build_all_sections() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init"])
             .current_dir(dir.path())
             .output()
@@ -1882,14 +1882,14 @@ description = ""
     #[test]
     fn capture_config_keys_returns_a_locally_set_option() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["init", "-q"])
             .current_dir(dir.path())
             .output()
             .unwrap();
         let original = std::env::current_dir().ok();
         let _ = std::env::set_current_dir(dir.path());
-        std::process::Command::new("git")
+        crate::git::git_command()
             .args(["config", "--local", "push.autoSetupRemote", "true"])
             .output()
             .unwrap();
