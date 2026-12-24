@@ -883,7 +883,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>\n";
     fn init_push_repo(subjects: &[&str]) -> (tempfile::TempDir, Vec<String>) {
         let dir = tempfile::TempDir::new().unwrap();
         let run = |args: &[&str]| {
-            let status = Command::new("git")
+            let status = crate::git::git_command()
                 .args(args)
                 .current_dir(dir.path())
                 .status()
@@ -896,7 +896,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>\n";
         for subject in subjects {
             run(&["commit", "--allow-empty", "-m", subject]);
         }
-        let output = Command::new("git")
+        let output = crate::git::git_command()
             .args(["rev-list", "--reverse", "HEAD"])
             .current_dir(dir.path())
             .output()
@@ -916,7 +916,11 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>\n";
     fn run_pre_push_script(dir: &tempfile::TempDir, stdin_lines: &str) -> (bool, String) {
         use std::io::Write as _;
         use std::process::Stdio;
-        let mut child = Command::new("sh")
+        let mut script = Command::new("sh");
+        // The script runs git: under a real hook it must not see that hook's
+        // repository.
+        crate::git::strip_repo_env(&mut script);
+        let mut child = script
             .arg("-c")
             .arg(CONVENTIONAL_COMMITS_PUSH)
             .arg("pre-push")
@@ -971,7 +975,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>\n";
         let head = shas.last().unwrap();
         let (accepted, output) = run_pre_push_script(&dir, &push_stdin(head, PUSH_ZERO_SHA));
         assert!(!accepted, "range containing 'wip' must be refused");
-        let short = Command::new("git")
+        let short = crate::git::git_command()
             .args(["rev-parse", "--short", &shas[1]])
             .current_dir(dir.path())
             .output()

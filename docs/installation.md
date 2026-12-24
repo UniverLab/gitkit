@@ -11,14 +11,16 @@ order: 2
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/UniverLab/gitkit/main/scripts/install.sh | sh
+curl -fsSL https://install.univerlab.org/gitkit | sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/UniverLab/gitkit/main/scripts/install.ps1 | iex
+irm https://install.univerlab.org/gitkit.ps1 | iex
 ```
+
+Both addresses redirect to the install scripts in [this repository](https://github.com/UniverLab/gitkit/tree/main/scripts).
 
 ## Via cargo
 
