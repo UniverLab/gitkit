@@ -1,6 +1,6 @@
 #!/bin/sh
 # install.sh — download and install gitkit from GitHub Releases
-# Usage: curl -fsSL https://raw.githubusercontent.com/UniverLab/gitkit/main/scripts/install.sh | sh
+# Usage: curl -fsSL https://install.univerlab.org/gitkit | sh
 set -eu
 
 REPO="UniverLab/gitkit"

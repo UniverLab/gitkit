@@ -1,5 +1,5 @@
 # install.ps1 — download and install gitkit on Windows
-# Usage: irm https://raw.githubusercontent.com/UniverLab/gitkit/main/scripts/install.ps1 | iex
+# Usage: irm https://install.univerlab.org/gitkit.ps1 | iex
 #
 # Options (set as env vars before running):
 #   $env:VERSION     = "0.1.0"        # pin a specific version
