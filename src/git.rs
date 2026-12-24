@@ -21,10 +21,16 @@ const GIT_REPO_ENV_VARS: &[&str] = &[
 /// working directory — never on a hook's `GIT_DIR`.
 pub(crate) fn git_command() -> Command {
     let mut cmd = Command::new("git");
+    strip_repo_env(&mut cmd);
+    cmd
+}
+
+/// Remove the inherited repo-locating variables from `cmd`, for commands
+/// that are not `git` themselves but run it, such as a hook script.
+pub(crate) fn strip_repo_env(cmd: &mut Command) {
     for var in GIT_REPO_ENV_VARS {
         cmd.env_remove(var);
     }
-    cmd
 }
 
 /// Check if directory is a valid git repository.
